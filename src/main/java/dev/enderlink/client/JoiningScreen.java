@@ -9,33 +9,110 @@ import net.minecraft.network.ClientConnection;
 import net.minecraft.text.Text;
 
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CompletableFuture;
+import java.io.IOException;
 
 final class JoiningScreen extends Screen {
     private final Screen back;
-    private final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    private volatile long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+    private final ClientWorldFiles worldFiles;
     private volatile Text status = Text.literal("Connecting through Steam…");
     private ClientConnection connection;
     private volatile boolean cancelled;
     private Runnable cancelJoin = () -> {};
 
-    JoiningScreen(Screen back) {
+    JoiningScreen(Screen back, ClientWorldFiles worldFiles) {
         super(Text.literal("Joining a friend's world"));
         this.back = back;
+        this.worldFiles = worldFiles;
     }
 
-    void join(SteamService steam, long peer, long token) {
+    void join(SteamService steam, long peer, long token, boolean acceptPacks) {
         var minecraft = client;
-        cancelJoin = steam.join(peer, token, stream -> {
-            if (cancelled) {
-                stream.close();
-                return;
+        status = Text.literal("Checking installed mods…");
+        CompletableFuture.runAsync(() -> {
+            try {
+                var local = Compatibility.capture(false);
+                minecraft.execute(() -> {
+                    if (cancelled || minecraft.currentScreen != this) return;
+                    status = Text.literal("Connecting through Steam…");
+                    cancelJoin = steam.join(peer, token, stream -> {
+                        if (cancelled) {
+                            stream.close();
+                            return;
+                        }
+                        deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(4);
+                        status = Text.literal("Checking compatibility with the host…");
+                        var hello = new JoinPreflight.Offer(local, acceptPacks, WorldSharing.NO_PACKS);
+                        JoinPreflight.run(steam.loop(), stream, hello, false, offer -> {
+                            var comparison = offer.manifest().compare(local);
+                            if (!comparison.ok()) {
+                                stream.close();
+                                if (comparison.problem() != null) fail(comparison.message());
+                                else minecraft.execute(() -> review(comparison, local.minecraft()));
+                                return;
+                            }
+                            if (offer.archive().length != 0) status = Text.literal("Preparing this world's resource packs…");
+                            CompletableFuture.runAsync(() -> {
+                                WorldSharing.Extracted packs;
+                                try {
+                                    packs = WorldSharing.extract(offer.archive());
+                                } catch (IOException error) {
+                                    fail("Couldn't extract this world's resource packs. " + error.getMessage());
+                                    return;
+                                }
+                                try {
+                                    steam.loop().execute(() -> {
+                                        if (cancelled) {
+                                            stream.close();
+                                            minecraft.execute(() -> worldFiles.release(packs));
+                                            return;
+                                        }
+                                        try {
+                                            MinecraftPeers.connect(steam.loop(), stream, minecraft, back, text -> status = text,
+                                                    connected -> minecraft.execute(() -> ready(connected, packs)), reason -> {
+                                                        minecraft.execute(() -> worldFiles.release(packs));
+                                                        fail(reason);
+                                                    });
+                                        } catch (RuntimeException | LinkageError error) {
+                                            minecraft.execute(() -> worldFiles.release(packs));
+                                            EnderLinkClient.hookFailed("open the Minecraft login channel", error);
+                                            fail("EnderLink couldn't start Minecraft login and entered safe mode.");
+                                        }
+                                    });
+                                } catch (java.util.concurrent.RejectedExecutionException error) {
+                                    minecraft.execute(() -> worldFiles.release(packs));
+                                    fail("EnderLink shut down while preparing the world.");
+                                }
+                            });
+                        }, this::fail);
+                    }, this::fail);
+                });
+            } catch (IOException error) {
+                fail("EnderLink couldn't read your installed mods. " + error.getMessage());
+            } catch (RuntimeException | LinkageError error) {
+                EnderLinkClient.hookFailed("check installed mods", error);
+                fail("EnderLink couldn't check your installed mods and entered safe mode.");
             }
-            MinecraftPeers.connect(steam.loop(), stream, minecraft, back, text -> status = text,
-                    connected -> minecraft.execute(() -> {
-                        if (cancelled || minecraft.currentScreen != this) connected.disconnect(Text.literal("Join cancelled."));
-                        else connection = connected;
-                    }), this::fail);
-        }, this::fail);
+        });
+    }
+
+    private void ready(ClientConnection connected, WorldSharing.Extracted packs) {
+        if (cancelled || client.currentScreen != this) {
+            worldFiles.release(packs);
+            connected.disconnect(Text.literal("Join cancelled."));
+        } else {
+            connection = connected;
+            worldFiles.stage(connected, packs);
+        }
+    }
+
+    private void review(Compatibility.Result result, String minecraft) {
+        if (cancelled || client.currentScreen != this) return;
+        cancelled = true;
+        var screen = new ModSyncScreen(back, result, minecraft);
+        client.setScreen(screen);
+        screen.verifyInstalled();
     }
 
     private void fail(String reason) {
@@ -67,7 +144,10 @@ final class JoiningScreen extends Screen {
     public void close() {
         cancelled = true;
         cancelJoin.run();
-        if (connection != null) connection.disconnect(Text.literal("Join cancelled."));
+        if (connection != null) {
+            worldFiles.discard(connection);
+            connection.disconnect(Text.literal("Join cancelled."));
+        }
         client.setScreen(back);
     }
 

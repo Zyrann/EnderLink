@@ -1,8 +1,9 @@
 {
-  "required": true,
+  "required": false,
   "minVersion": "0.8",
   "package": "dev.enderlink.mixin",
+  "plugin": "dev.enderlink.mixin.EnderLinkHooks",
   "compatibilityLevel": "JAVA_21",
   "client": ["ClientPauseMixin", "PeerLoginMixin"],
-  "injectors": {"defaultRequire": 1}
+  "injectors": {"defaultRequire": 0}
 }

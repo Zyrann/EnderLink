@@ -14,14 +14,15 @@ public final class SteamLibraries implements SteamLibraryLoader {
     private Path apiPath;
     private boolean loaded;
 
+    public static boolean supportedPlatform() {
+        String arch = System.getProperty("os.arch");
+        return Platform.isWindows() && ("amd64".equals(arch) || "x86_64".equals(arch));
+    }
+
     public NativeLibrary open() throws IOException {
         if (!loaded) {
-            String os = System.getProperty("os.name");
-            String arch = System.getProperty("os.arch");
-            boolean x64 = arch.equals("amd64") || arch.equals("x86_64");
-            boolean appleArm = Platform.isMac() && (arch.equals("aarch64") || arch.equals("arm64"));
-            if (!(x64 || appleArm) || !(Platform.isWindows() || Platform.isLinux() || Platform.isMac())) {
-                throw new IOException("EnderLink's Steam libraries are unavailable for " + os + " " + arch + ".");
+            if (!supportedPlatform()) {
+                throw new IOException("This EnderLink build requires Windows with 64-bit x86 Java.");
             }
             directory = Files.createTempDirectory("enderlink-steam-");
             directory.toFile().deleteOnExit();
@@ -35,7 +36,7 @@ public final class SteamLibraries implements SteamLibraryLoader {
 
     @Override
     public boolean loadLibrary(String name) {
-        String fileName = System.mapLibraryName(Platform.isWindows() ? name + "64" : name);
+        String fileName = System.mapLibraryName(name + "64");
         Path output = directory.resolve(fileName);
         try (var input = SteamAPI.class.getResourceAsStream("/" + fileName)) {
             if (input == null) throw new IOException("Missing native resource " + fileName);

@@ -1,6 +1,5 @@
 package dev.enderlink.mixin;
 
-import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.mojang.authlib.GameProfile;
 import dev.enderlink.transport.PeerConnection;
 import net.minecraft.network.ClientConnection;
@@ -14,9 +13,10 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.ModifyArg;
+import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-@Mixin(ServerLoginNetworkHandler.class)
+@Mixin(value = ServerLoginNetworkHandler.class, priority = 900)
 abstract class PeerLoginMixin {
     @Shadow @Final private ClientConnection connection;
     @Shadow @Final private MinecraftServer server;
@@ -24,10 +24,10 @@ abstract class PeerLoginMixin {
     @Shadow public abstract void disconnect(Text reason);
     @Shadow abstract void startVerify(GameProfile profile);
 
-    @ModifyExpressionValue(method = "onHello", at = @At(value = "INVOKE",
+    @Redirect(method = "onHello", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/server/MinecraftServer;isOnlineMode()Z"))
-    private boolean enderlink$keepEncryption(boolean onlineMode) {
-        return onlineMode || connection instanceof PeerConnection;
+    private boolean enderlink$keepEncryption(MinecraftServer minecraft) {
+        return minecraft.isOnlineMode() || connection instanceof PeerConnection;
     }
 
     @ModifyArg(method = "onHello", at = @At(value = "INVOKE",

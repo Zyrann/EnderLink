@@ -1,6 +1,7 @@
 package dev.enderlink.client;
 
 import dev.enderlink.steam.SteamService;
+import dev.enderlink.steam.SteamLibraries;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.ConfirmLinkScreen;
 import net.minecraft.client.gui.screen.Screen;
@@ -13,6 +14,7 @@ final class SteamSetupScreen extends Screen {
     private final Screen back;
     private final SteamService steam;
     private ButtonWidget retry;
+    private final boolean supported = SteamLibraries.supportedPlatform();
 
     SteamSetupScreen(Screen back, SteamService steam) {
         super(Text.literal("EnderLink Steam setup"));
@@ -26,9 +28,11 @@ final class SteamSetupScreen extends Screen {
         int y = height / 2 + 8;
         retry = addDrawableChild(ButtonWidget.builder(Text.literal("Retry"), button -> steam.start())
                 .dimensions(x, y, 98, 20).build());
-        addDrawableChild(ButtonWidget.builder(Text.literal("Download Steam"), button ->
+        var download = addDrawableChild(ButtonWidget.builder(Text.literal("Download Steam"), button ->
                 ConfirmLinkScreen.open(this, "https://store.steampowered.com/about/"))
                 .dimensions(x + 102, y, 98, 20).build());
+        retry.visible = supported;
+        download.visible = supported;
         addDrawableChild(ButtonWidget.builder(Text.literal("Back"), button -> close())
                 .dimensions(x, y + 24, 200, 20).build());
     }

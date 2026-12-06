@@ -1,5 +1,6 @@
 package dev.enderlink.client;
 
+import dev.enderlink.SafeMode;
 import dev.enderlink.steam.SteamService;
 import dev.enderlink.transport.JoinCode;
 import net.minecraft.client.gui.DrawContext;
@@ -56,7 +57,7 @@ final class FriendsScreen extends Screen {
                 link.stopHosting();
                 showMessage("Your world is closed to EnderLink players.");
             } else if (client.getServer() != null) {
-                link.host(this::showMessage);
+                link.host(this, this::showMessage);
             } else {
                 client.setScreen(new SelectWorldScreen(this));
             }
@@ -117,8 +118,9 @@ final class FriendsScreen extends Screen {
     @Override
     public void tick() {
         var steam = link.steam();
-        boolean ready = steam.status().ready();
-        boolean hosting = steam.code() != null;
+        boolean ready = SafeMode.failure() == null && steam.status().ready();
+        boolean hosting = ready && steam.code() != null;
+        host.active = SafeMode.failure() == null;
         host.setMessage(Text.literal(!ready ? "Steam setup" : hosting ? "Close world sharing"
                 : client.getServer() != null ? "Open to friends" : "Choose a world"));
         copy.active = hosting;
@@ -159,7 +161,8 @@ final class FriendsScreen extends Screen {
     public void render(DrawContext context, int mouseX, int mouseY, float delta) {
         super.render(context, mouseX, mouseY, delta);
         context.drawCenteredTextWithShadow(textRenderer, getTitle(), width / 2, 9, 0xffffff);
-        String subtitle = message.isEmpty() ? link.steam().status().message() : message;
+        String subtitle = SafeMode.failure() != null ? SafeMode.failure()
+                : message.isEmpty() ? link.steam().status().message() : message;
         var lines = textRenderer.wrapLines(Text.literal(subtitle), contentWidth);
         int y = 21;
         for (var line : lines.subList(0, Math.min(2, lines.size()))) {

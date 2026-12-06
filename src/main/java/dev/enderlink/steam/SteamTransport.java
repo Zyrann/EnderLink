@@ -192,7 +192,7 @@ final class SteamTransport implements PeerTransport<Long> {
                     bytes, bytes.length, RELIABLE_NO_NAGLE, null);
             if (result == OK) return true;
             if (result == BUFFER_FULL) return false;
-            throw new IOException("Steam couldn't send data. The connection may have closed.");
+            throw connectionError("Steam couldn't send data (result " + result + ").");
         }
 
         @Override
@@ -210,12 +210,19 @@ final class SteamTransport implements PeerTransport<Long> {
                 }
             }
             if (count < 0 || !readInfo(handle) || state() >= 4 || state() <= 0) {
-                throw new IOException("The Steam connection has closed.");
+                throw connectionError("The Steam connection has closed.");
             }
             return null;
         }
 
         @Override public Long remotePeer() { return remotePeer; }
+
+        private IOException connectionError(String message) {
+            if (!readInfo(handle) || state() < 4) return new IOException(message);
+            int cause = info.getInt(CONNECTION_END_REASON_OFFSET);
+            LOGGER.info("Steam connection ended (state {}, reason {}).", state(), cause);
+            return new IOException(cause == 0 ? message : message + " Steam code: " + cause + ".");
+        }
 
         @Override
         public void close() {
