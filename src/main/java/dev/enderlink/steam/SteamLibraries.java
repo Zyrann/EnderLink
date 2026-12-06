@@ -12,9 +12,10 @@ import java.nio.file.Path;
 public final class SteamLibraries implements SteamLibraryLoader {
     private Path directory;
     private Path apiPath;
+    private boolean loaded;
 
     public NativeLibrary open() throws IOException {
-        if (apiPath == null) {
+        if (!loaded) {
             String os = System.getProperty("os.name");
             String arch = System.getProperty("os.arch");
             boolean x64 = arch.equals("amd64") || arch.equals("x86_64");
@@ -27,6 +28,7 @@ public final class SteamLibraries implements SteamLibraryLoader {
             if (!SteamAPI.loadLibraries(this) || apiPath == null) {
                 throw new IOException("Minecraft could not load EnderLink's Steam libraries.");
             }
+            loaded = true;
         }
         return NativeLibrary.getInstance(apiPath.toString());
     }

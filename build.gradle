@@ -21,10 +21,16 @@ dependencies {
     // Minecraft already supplies JNA on both distributions.
     compileOnly 'net.java.dev.jna:jna:5.14.0'
     testRuntimeOnly 'net.java.dev.jna:jna:5.14.0'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2'
 }
 
 java {
     toolchain.languageVersion = JavaLanguageVersion.of(21)
+}
+
+jar {
+    from('LICENSE')
 }
 
 def steamAppId = providers.gradleProperty('steamAppId').orElse('480')
@@ -41,10 +47,12 @@ processResources {
     filesMatching('enderlink-build.properties') { expand(steamAppId: steamAppId.get()) }
 }
 
-tasks.register('transportTest', JavaExec) {
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'dev.enderlink.TransportTest'
+test {
+    useJUnitPlatform()
 }
 
-check.dependsOn transportTest
+tasks.register('steamSmoke', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.enderlink.steam.SteamSmoke'
+}

@@ -19,6 +19,7 @@ public final class SteamNative {
     // These prefixes are identical in the SDK's 64-bit Windows, Linux and macOS layouts.
     static final int IDENTITY_BYTES = 136;
     static final int LISTEN_SOCKET_OFFSET = 144;
+    static final int RELAY_POP_OFFSET = 172;
     static final int CONNECTION_STATE_OFFSET = 176;
     static final int MESSAGE_IDENTITY_OFFSET = 16;
 

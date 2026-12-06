@@ -3,6 +3,8 @@ package dev.enderlink.steam;
 import com.sun.jna.Memory;
 import com.sun.jna.Pointer;
 import dev.enderlink.transport.PeerTransport;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.util.HashMap;
@@ -13,8 +15,8 @@ import java.util.function.Consumer;
 
 import static dev.enderlink.steam.SteamNative.*;
 
-final class SteamTransport implements PeerTransport {
-    static final int CHUNK_BYTES = 64 * 1024;
+final class SteamTransport implements PeerTransport<Long> {
+    private static final Logger LOGGER = LoggerFactory.getLogger("EnderLink");
     private static final int VIRTUAL_PORT = 731;
     private static final int CONFIG_BYTES = 16;
     private static final int CONNECTION_LIMIT = 16;
@@ -26,7 +28,7 @@ final class SteamTransport implements PeerTransport {
     private final Map<Integer, SocketStream> streams = new HashMap<>();
     private final Memory info = new Memory(1024);
     private final Notification status = this::onConnectionStatus;
-    private Consumer<Stream> incoming;
+    private Consumer<Stream<Long>> incoming;
     private int listenSocket;
 
     SteamTransport(SteamNative api, Pointer utils) {
@@ -45,7 +47,7 @@ final class SteamTransport implements PeerTransport {
     }
 
     @Override
-    public void listen(Consumer<Stream> incoming) throws IOException {
+    public void listen(Consumer<Stream<Long>> incoming) throws IOException {
         if (listenSocket != 0) throw new IOException("You already have a world open to friends.");
         try (Memory options = options(true)) {
             listenSocket = api.number(SOCKETS + "CreateListenSocketP2P", sockets, VIRTUAL_PORT, 3, options);
@@ -67,10 +69,10 @@ final class SteamTransport implements PeerTransport {
     }
 
     @Override
-    public void connect(long peer, Consumer<Stream> connected, Consumer<String> failed) {
+    public Runnable connect(Long peer, Consumer<Stream<Long>> connected, Consumer<String> failed) {
         if (streams.size() >= CONNECTION_LIMIT) {
             failed.accept("Too many EnderLink connections are already open.");
-            return;
+            return () -> {};
         }
         int handle;
         try (Memory identity = api.identity(peer); Memory options = options(false)) {
@@ -78,15 +80,23 @@ final class SteamTransport implements PeerTransport {
         }
         if (handle == 0) {
             failed.accept("Steam couldn't start the connection. Check that the host is online.");
-            return;
+            return () -> {};
         }
-        streams.put(handle, new SocketStream(handle, peer, false, connected, failed));
+        var stream = new SocketStream(handle, peer, false, connected, failed);
+        streams.put(handle, stream);
+        return stream::close;
     }
 
     private void onConnectionStatus(Pointer event) {
         int handle = event.getInt(0);
         if (listenSocket == 0 || streams.containsKey(handle) || !readInfo(handle)
-                || info.getInt(LISTEN_SOCKET_OFFSET) != listenSocket || state() != 1) return;
+                || info.getInt(LISTEN_SOCKET_OFFSET) != listenSocket) return;
+        int state = state();
+        if (state == 4 || state == 5) {
+            closeHandle(handle);
+            return;
+        }
+        if (state != 1) return;
         long peer = api.steamId(info);
         if (peer == 0 || streams.size() >= CONNECTION_LIMIT
                 || api.number(SOCKETS + "AcceptConnection", sockets, handle) != OK) {
@@ -111,6 +121,7 @@ final class SteamTransport implements PeerTransport {
             int state = readInfo(stream.handle) ? state() : 0;
             if (state == 3) {
                 stream.ready = true;
+                LOGGER.info("Steam P2P connected. Relay assigned by Steam: {}", info.getInt(RELAY_POP_OFFSET) != 0);
                 stream.connected.accept(stream);
             } else if (state == 0 || state >= 4 || System.nanoTime() - stream.deadline >= 0) {
                 stream.close();
@@ -126,15 +137,18 @@ final class SteamTransport implements PeerTransport {
     @Override
     public void close() {
         stopListening();
-        for (SocketStream stream : List.copyOf(streams.values())) stream.close();
+        for (SocketStream stream : List.copyOf(streams.values())) {
+            stream.close();
+            if (!stream.ready) stream.failed.accept("Steam disconnected. Sign in and try joining again.");
+        }
         info.close();
     }
 
-    private final class SocketStream implements Stream {
+    private final class SocketStream implements Stream<Long> {
         private final int handle;
         private final long remotePeer;
         private final boolean inbound;
-        private final Consumer<Stream> connected;
+        private final Consumer<Stream<Long>> connected;
         private final Consumer<String> failed;
         private final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
         private final Pointer[] messages = new Pointer[1];
@@ -142,7 +156,7 @@ final class SteamTransport implements PeerTransport {
         private boolean closed;
 
         private SocketStream(int handle, long remotePeer, boolean inbound,
-                             Consumer<Stream> connected, Consumer<String> failed) {
+                             Consumer<Stream<Long>> connected, Consumer<String> failed) {
             this.handle = handle;
             this.remotePeer = remotePeer;
             this.inbound = inbound;
@@ -153,7 +167,7 @@ final class SteamTransport implements PeerTransport {
         @Override
         public boolean send(byte[] bytes) throws IOException {
             if (closed) throw new IOException("The Steam connection has closed.");
-            if (bytes.length == 0 || bytes.length > CHUNK_BYTES) throw new IOException("Invalid EnderLink data size.");
+            if (bytes.length == 0 || bytes.length > MAX_CHUNK_BYTES) throw new IOException("Invalid EnderLink data size.");
             int result = api.number(SOCKETS + "SendMessageToConnection", sockets, handle,
                     bytes, bytes.length, RELIABLE_NO_NAGLE, null);
             if (result == OK) return true;
@@ -169,7 +183,7 @@ final class SteamTransport implements PeerTransport {
                 Pointer message = messages[0];
                 try {
                     int length = message.getInt(8);
-                    if (length <= 0 || length > CHUNK_BYTES) throw new IOException("The peer sent an invalid EnderLink message.");
+                    if (length <= 0 || length > MAX_CHUNK_BYTES) throw new IOException("The peer sent an invalid EnderLink message.");
                     return message.getPointer(0).getByteArray(0, length);
                 } finally {
                     api.call("SteamNetworkingMessage_t_Release", message);
@@ -181,7 +195,7 @@ final class SteamTransport implements PeerTransport {
             return null;
         }
 
-        @Override public long remotePeer() { return remotePeer; }
+        @Override public Long remotePeer() { return remotePeer; }
 
         @Override
         public void close() {

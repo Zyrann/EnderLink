@@ -29,11 +29,20 @@ final class SteamBootstrap {
                 throw new IOException("A different Steam AppID is set in steam_appid.txt. Move that file and retry.");
             }
             return SteamAPI.init();
+        } catch (IOException error) {
+            throw new IOException("Minecraft couldn't write Steam's development AppID in its working folder.", error);
         }
+        boolean initialized = false;
         try {
-            return SteamAPI.init();
+            initialized = SteamAPI.init();
+            return initialized;
         } finally {
-            Files.deleteIfExists(file);
+            try {
+                Files.deleteIfExists(file);
+            } catch (IOException error) {
+                if (initialized) SteamAPI.shutdown();
+                throw new IOException("Minecraft couldn't remove the temporary steam_appid.txt file. Remove it and retry.", error);
+            }
         }
     }
 

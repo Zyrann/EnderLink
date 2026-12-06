@@ -7,5 +7,6 @@
   "license": "MIT",
   "environment": "*",
   "entrypoints": {"client": ["dev.enderlink.client.EnderLinkClient"]},
+  "mixins": [{"config": "enderlink.mixins.json", "environment": "client"}],
   "depends": {"fabricloader": ">=0.19.2", "fabric-api": "*", "minecraft": "1.21.1", "java": ">=21"}
 }
