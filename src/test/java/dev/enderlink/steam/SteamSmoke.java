@@ -1,11 +1,15 @@
 package dev.enderlink.steam;
 
 import com.codedisaster.steamworks.SteamAPI;
+import com.sun.jna.Memory;
 import com.sun.jna.Pointer;
 import com.sun.jna.ptr.IntByReference;
 
+import java.net.DatagramSocket;
+import java.net.InetAddress;
 import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static dev.enderlink.steam.SteamNative.*;
 
@@ -32,16 +36,73 @@ public final class SteamSmoke {
             boolean online = api.truth("ISteamUser_BLoggedOn", api.accessor("SteamUser_v023"));
             System.out.println("Steam initialized for AppID " + Integer.toUnsignedString(id) + ". Online: " + online);
             exchangeNativeMessages(api);
-            var transport = new SteamTransport(api, api.accessor("SteamNetworkingUtils_SteamAPI_v004"));
+            Pointer utils = api.accessor("SteamNetworkingUtils_SteamAPI_v004");
+            var transport = new SteamTransport(api, utils);
             try {
-                transport.listen(stream -> stream.close());
-                SteamAPI.runCallbacks();
-                System.out.println("Steam P2P listener opened successfully.");
+                checkIncomingListenerCallback(api, transport);
+                if (!Arrays.asList(args).contains("--local-only")) {
+                    api.call(UTILS + "InitRelayNetworkAccess", utils);
+                    transport.listen(stream -> stream.close());
+                    SteamAPI.runCallbacks();
+                    System.out.println("Steam P2P listener opened successfully.");
+                }
             } finally {
                 transport.close();
             }
         } finally {
             SteamAPI.shutdown();
+        }
+    }
+
+    private static void checkIncomingListenerCallback(SteamNative api, SteamTransport transport) throws Exception {
+        Pointer sockets = api.accessor("SteamNetworkingSockets_SteamAPI_v012");
+        int port;
+        try (var reservation = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"))) {
+            port = reservation.getLocalPort();
+        }
+        var inbound = new AtomicInteger();
+        try (Memory address = new Memory(18); Memory options = new Memory(16); Memory info = new Memory(1024)) {
+            SteamNative.Notification callback = event -> {
+                int handle = event.getInt(0);
+                if (api.truth(SOCKETS + "GetConnectionInfo", sockets, handle, info)
+                        && info.getInt(CONNECTION_STATE_OFFSET) == 1) inbound.compareAndSet(0, handle);
+            };
+            api.call("SteamNetworkingIPAddr_SetIPv4", address, 0x7f000001, (short) port);
+            api.call("SteamNetworkingConfigValue_t_SetPtr", options, 201, callback);
+            int listener = api.number(SOCKETS + "CreateListenSocketIP", sockets, address, 1, options);
+            if (listener == 0) throw new IllegalStateException("Steam couldn't open the localhost callback test listener.");
+            int outbound = 0;
+            try {
+                outbound = api.number(SOCKETS + "ConnectByIPAddress", sockets, address, 0, null);
+                if (outbound == 0) throw new IllegalStateException("Steam couldn't start the localhost callback test.");
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
+                while (inbound.get() == 0 && System.nanoTime() - deadline < 0) {
+                    SteamAPI.runCallbacks();
+                    transport.poll();
+                    Thread.sleep(5);
+                }
+                if (inbound.get() == 0) throw new IllegalStateException("Steam didn't dispatch the incoming listen callback.");
+                if (api.number(SOCKETS + "AcceptConnection", sockets, inbound.get()) != OK) {
+                    throw new IllegalStateException("Steam couldn't accept the localhost test connection.");
+                }
+                deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
+                while (System.nanoTime() - deadline < 0) {
+                    SteamAPI.runCallbacks();
+                    transport.poll();
+                    if (api.truth(SOCKETS + "GetConnectionInfo", sockets, outbound, info)
+                            && info.getInt(CONNECTION_STATE_OFFSET) == 3) {
+                        System.out.println("The transport poll dispatched Steam's listener callback and localhost reached Connected.");
+                        return;
+                    }
+                    Thread.sleep(5);
+                }
+                throw new IllegalStateException("The Steam localhost test did not finish connecting.");
+            } finally {
+                if (outbound != 0) api.truth(SOCKETS + "CloseConnection", sockets, outbound, 0, null, (byte) 0);
+                if (inbound.get() != 0) api.truth(SOCKETS + "CloseConnection", sockets, inbound.get(), 0, null, (byte) 0);
+                api.truth(SOCKETS + "CloseListenSocket", sockets, listener);
+                java.lang.ref.Reference.reachabilityFence(callback);
+            }
         }
     }
 

@@ -6,14 +6,14 @@ EnderLink shares a Minecraft Java 1.21.1 singleplayer world with friends over St
 
 ## Install and play
 
-Both players need Minecraft Java 1.21.1, Java 21, Fabric Loader 0.19.2 or later, Fabric API for Minecraft 1.21.1, and a Steam account signed in online. Put the built `enderlink-0.1.0-dev.jar` in each Minecraft instance's `mods` folder. Steam can run in the background. If setup is required, Minecraft shows a download link, sign-in instructions, and a retry control.
+Both players need Minecraft Java 1.21.1, Java 21, Fabric Loader 0.19.2 or later, Fabric API for Minecraft 1.21.1, and separate Steam accounts signed in online. Put the built `enderlink-0.1.1-dev.jar` in each Minecraft instance's `mods` folder. Steam can run in the background. If setup is required, Minecraft shows a download link, sign-in instructions, and a retry control.
 
 1. Open a singleplayer world. From its pause menu, click **Open to friends**. The same button on the title screen leads to the world picker. Confirm sharing from the world's pause menu after it loads.
 2. Open **EnderLink Friends** to invite Steam friends. They can open the in-game invitation from their friends screen, or use **Join** when your world appears as **Hosting**.
 3. For someone outside your friends list, use **Copy join code**. They can paste the 22-character code into **EnderLink Friends** and choose **Join by code**. Share the code only with players you want to admit. Closing and reopening sharing creates a new code.
 4. Use **Close world sharing** to disconnect EnderLink guests. Leaving the world also closes sharing.
 
-Hosting runs on Minecraft's integrated server. The same JAR can be installed on a dedicated Fabric server, where EnderLink has no Steam host controls. EnderLink stores no persistent player identity or invitation history. Sharing tokens and invitations live in memory, and Minecraft saves the world and player data in the usual world folder.
+Hosting runs on Minecraft's integrated server. EnderLink guests authenticate with Steam and can join without signing in to Microsoft in their launcher. The encrypted Minecraft login assigns each Steam account its own stable player UUID, independent of its chosen Minecraft name. Use a name different from the host's and other connected players' names. Guests who previously joined with a Microsoft UUID get a separate Steam-linked player profile. Minecraft saves player data in the usual world folder. Sharing tokens and invitations live in memory.
 
 ## Build and configure
 

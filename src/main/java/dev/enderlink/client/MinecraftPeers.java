@@ -15,6 +15,7 @@ import net.minecraft.network.packet.c2s.login.LoginHelloC2SPacket;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerHandshakeNetworkHandler;
 import net.minecraft.text.Text;
+import net.minecraft.util.Uuids;
 
 import java.time.Duration;
 import java.util.function.Consumer;
@@ -24,12 +25,12 @@ final class MinecraftPeers {
 
     private MinecraftPeers() {}
 
-    static void accept(EventLoop loop, PeerTransport.Stream<?> stream, MinecraftServer server) {
+    static void accept(EventLoop loop, PeerTransport.Stream<Long> stream, MinecraftServer server) {
         if (!server.isRunning()) {
             stream.close();
             return;
         }
-        var connection = new PeerConnection(NetworkSide.SERVERBOUND);
+        var connection = new PeerConnection(NetworkSide.SERVERBOUND, stream.remotePeer());
         var channel = pipeline(stream, connection);
         channel.config().setAutoRead(false);
         connection.setInitialPacketListener(new ServerHandshakeNetworkHandler(server, connection));
@@ -67,7 +68,9 @@ final class MinecraftPeers {
             try {
                 connection.connect(HANDSHAKE_HOST, 25565, login);
                 var session = client.getSession();
-                connection.send(new LoginHelloC2SPacket(session.getUsername(), session.getUuidOrNull()));
+                var uuid = session.getUuidOrNull();
+                if (uuid == null) uuid = Uuids.getOfflinePlayerUuid(session.getUsername());
+                connection.send(new LoginHelloC2SPacket(session.getUsername(), uuid));
                 connected.accept(connection);
             } catch (RuntimeException error) {
                 channel.close();

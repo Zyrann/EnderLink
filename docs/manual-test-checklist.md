@@ -1,6 +1,6 @@
 # EnderLink Phase 1 manual test checklist
 
-Use two computers or VMs, separate Steam and Microsoft Minecraft accounts, the same EnderLink JAR, and two Fabric 1.21.1 clients. Keep a copy of both `latest.log` files. Use a disposable singleplayer world and the Spacewar development AppID on both clients.
+Use two computers or VMs, separate Steam accounts, the same EnderLink JAR, and two Fabric 1.21.1 clients. At least one test client should use a launcher profile without a Microsoft login. Keep a copy of both `latest.log` files. Use a disposable singleplayer world and the Spacewar development AppID on both clients.
 
 ## Startup and packaging
 
@@ -21,7 +21,7 @@ Use two computers or VMs, separate Steam and Microsoft Minecraft accounts, the s
 
 ## Vanilla protocol and network conditions
 
-- [ ] Confirm a valid Minecraft account logs in and a client without a current Minecraft session cannot impersonate it. Verify chunks load, inventory opens, public chat works, and a player can change dimensions and reconnect.
+- [ ] Confirm a guest can join using only Steam and that changing their Minecraft name preserves their player inventory. Confirm choosing the host's name is rejected. Verify chunks load, inventory opens, chat works, and a player can change dimensions and reconnect.
 - [ ] Repeat with hosts on two independent networks, one behind confirmed CGNAT. Disable UPnP and port forwarding for the test. Confirm both clients log `Relay assigned by Steam: true` and can play together for at least ten minutes. Test friend joins, invitations, and join codes in this setup.
 - [ ] Interrupt the guest's network during play. Confirm both clients remain responsive and display a readable disconnect reason. Reconnect after restoring connectivity.
 - [ ] Verify vanilla singleplayer, **Open to LAN**, a normal TCP multiplayer server, and a representative Fabric modpack still work.

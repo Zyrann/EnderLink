@@ -25,6 +25,7 @@ final class SteamTransport implements PeerTransport<Long> {
 
     private final SteamNative api;
     private final Pointer sockets;
+    private final Pointer utils;
     private final Map<Integer, SocketStream> streams = new HashMap<>();
     private final Memory info = new Memory(1024);
     private final Notification status = this::onConnectionStatus;
@@ -33,8 +34,8 @@ final class SteamTransport implements PeerTransport<Long> {
 
     SteamTransport(SteamNative api, Pointer utils) {
         this.api = api;
+        this.utils = utils;
         sockets = api.accessor("SteamNetworkingSockets_SteamAPI_v012");
-        api.call(UTILS + "InitRelayNetworkAccess", utils);
     }
 
     private Memory options(boolean listener) {
@@ -54,6 +55,7 @@ final class SteamTransport implements PeerTransport<Long> {
         }
         if (listenSocket == 0) throw new IOException("Steam couldn't open your world to friends. Try again shortly.");
         this.incoming = incoming;
+        LOGGER.info("EnderLink opened its Steam P2P listener.");
     }
 
     @Override
@@ -93,16 +95,23 @@ final class SteamTransport implements PeerTransport<Long> {
                 || info.getInt(LISTEN_SOCKET_OFFSET) != listenSocket) return;
         int state = state();
         if (state == 4 || state == 5) {
+            logFailure(state, info.getInt(CONNECTION_END_REASON_OFFSET));
             closeHandle(handle);
             return;
         }
         if (state != 1) return;
         long peer = api.steamId(info);
-        if (peer == 0 || streams.size() >= CONNECTION_LIMIT
-                || api.number(SOCKETS + "AcceptConnection", sockets, handle) != OK) {
+        if (peer == 0 || streams.size() >= CONNECTION_LIMIT) {
             closeHandle(handle);
             return;
         }
+        int result = api.number(SOCKETS + "AcceptConnection", sockets, handle);
+        if (result != OK) {
+            LOGGER.warn("Steam refused the incoming P2P connection (result {}).", result);
+            closeHandle(handle);
+            return;
+        }
+        LOGGER.info("Steam delivered an incoming P2P connection to EnderLink.");
         streams.put(handle, new SocketStream(handle, peer, true, incoming, ignored -> {}));
     }
 
@@ -116,6 +125,8 @@ final class SteamTransport implements PeerTransport<Long> {
 
     @Override
     public void poll() {
+        // Listener options register sockets callbacks, which this SDK queues separately from SteamAPI.runCallbacks().
+        api.call(SOCKETS + "RunCallbacks", sockets);
         for (SocketStream stream : List.copyOf(streams.values())) {
             if (stream.ready) continue;
             int state = readInfo(stream.handle) ? state() : 0;
@@ -124,10 +135,19 @@ final class SteamTransport implements PeerTransport<Long> {
                 LOGGER.info("Steam P2P connected. Relay assigned by Steam: {}", info.getInt(RELAY_POP_OFFSET) != 0);
                 stream.connected.accept(stream);
             } else if (state == 0 || state >= 4 || System.nanoTime() - stream.deadline >= 0) {
+                int reason = state >= 4 ? info.getInt(CONNECTION_END_REASON_OFFSET) : 0;
+                logFailure(state, reason);
                 stream.close();
-                stream.failed.accept("Steam couldn't reach this host. Check that their world is still open and try again.");
+                stream.failed.accept(reason == 0
+                        ? "Steam didn't establish the connection in time. Check that both players are online and the world is still shared."
+                        : "Steam closed the connection before Minecraft login. Check that both players are online and the world is still shared. Steam code: " + reason);
             }
         }
+    }
+
+    private void logFailure(int state, int reason) {
+        int relay = api.number(UTILS + "GetRelayNetworkStatus", utils, null);
+        LOGGER.warn("Steam P2P setup failed (connection state {}, end reason {}, relay availability {}).", state, reason, relay);
     }
 
     private void closeHandle(int handle) {

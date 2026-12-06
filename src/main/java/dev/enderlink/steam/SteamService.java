@@ -110,6 +110,7 @@ public final class SteamService implements AutoCloseable {
                 steamUser.dispose();
             }
             Pointer utils = api.accessor("SteamNetworkingUtils_SteamAPI_v004");
+            api.call(SteamNative.UTILS + "InitRelayNetworkAccess", utils);
             social = new SteamSocial(api, utils);
             transport = new SteamTransport(api, utils);
             initInProgress = false;

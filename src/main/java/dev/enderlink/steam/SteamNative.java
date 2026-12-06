@@ -21,6 +21,7 @@ public final class SteamNative {
     static final int LISTEN_SOCKET_OFFSET = 144;
     static final int RELAY_POP_OFFSET = 172;
     static final int CONNECTION_STATE_OFFSET = 176;
+    static final int CONNECTION_END_REASON_OFFSET = 180;
     static final int MESSAGE_IDENTITY_OFFSET = 16;
 
     public interface Notification extends Callback {
@@ -45,10 +46,10 @@ public final class SteamNative {
                 "ISteamUtils_GetAppID", "ISteamUser_BLoggedOn",
                 SOCKETS + "CreateListenSocketP2P", SOCKETS + "ConnectP2P", SOCKETS + "AcceptConnection",
                 SOCKETS + "CloseConnection", SOCKETS + "CloseListenSocket", SOCKETS + "GetConnectionInfo",
-                SOCKETS + "SendMessageToConnection", SOCKETS + "ReceiveMessagesOnConnection",
+                SOCKETS + "SendMessageToConnection", SOCKETS + "ReceiveMessagesOnConnection", SOCKETS + "RunCallbacks",
                 MESSAGES + "SendMessageToUser", MESSAGES + "ReceiveMessagesOnChannel",
                 MESSAGES + "AcceptSessionWithUser", MESSAGES + "CloseSessionWithUser",
-                UTILS + "InitRelayNetworkAccess", UTILS + "SetGlobalCallback_MessagesSessionRequest",
+                UTILS + "InitRelayNetworkAccess", UTILS + "GetRelayNetworkStatus", UTILS + "SetGlobalCallback_MessagesSessionRequest",
                 "SteamNetworkingIdentity_SetSteamID64", "SteamNetworkingIdentity_GetSteamID64",
                 "SteamNetworkingMessage_t_Release", "SteamNetworkingConfigValue_t_SetInt32",
                 "SteamNetworkingConfigValue_t_SetPtr"
