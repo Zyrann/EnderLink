@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "enderlink",
+  "version": "${version}",
+  "name": "EnderLink",
+  "description": "Share Minecraft worlds with friends over Steam P2P.",
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {"client": ["dev.enderlink.client.EnderLinkClient"]},
+  "depends": {"fabricloader": ">=0.19.2", "fabric-api": "*", "minecraft": "1.21.1", "java": ">=21"}
+}

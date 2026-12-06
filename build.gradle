@@ -1,0 +1,50 @@
+plugins {
+    id 'fabric-loom' version '1.14.10'
+}
+
+group = 'dev.enderlink'
+version = '0.1.0-dev'
+
+repositories {
+    mavenCentral()
+    if (file('.deps').isDirectory()) {
+        flatDir { dirs '.deps' }
+    }
+}
+
+dependencies {
+    minecraft 'com.mojang:minecraft:1.21.1'
+    mappings 'net.fabricmc:yarn:1.21.1+build.3:v2'
+    modImplementation 'net.fabricmc:fabric-loader:0.19.2'
+    modImplementation 'net.fabricmc.fabric-api:fabric-api:0.116.12+1.21.1'
+    include implementation('com.code-disaster.steamworks4j:steamworks4j:1.10.0')
+    // Minecraft already supplies JNA on both distributions.
+    compileOnly 'net.java.dev.jna:jna:5.14.0'
+    testRuntimeOnly 'net.java.dev.jna:jna:5.14.0'
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(21)
+}
+
+def steamAppId = providers.gradleProperty('steamAppId').orElse('480')
+processResources {
+    inputs.property('steamAppId', steamAppId)
+    inputs.property('version', project.version)
+    doFirst {
+        def id = steamAppId.get()
+        if (!(id ==~ /[0-9]{1,10}/) || id.toLong() < 1 || id.toLong() > 4294967295L) {
+            throw new GradleException('steamAppId must be an unsigned, nonzero 32-bit integer.')
+        }
+    }
+    filesMatching('fabric.mod.json') { expand(version: project.version) }
+    filesMatching('enderlink-build.properties') { expand(steamAppId: steamAppId.get()) }
+}
+
+tasks.register('transportTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.enderlink.TransportTest'
+}
+
+check.dependsOn transportTest

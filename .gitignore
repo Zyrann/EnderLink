@@ -1,0 +1,10 @@
+/.gradle/
+/.deps/
+/build/
+/run/
+/.idea/
+/.vscode/
+/*.iml
+/.env
+/local.properties
+steam_appid.txt
