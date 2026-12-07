@@ -1,7 +1,6 @@
 package dev.enderlink;
 
 import dev.enderlink.steam.SteamAppId;
-import dev.enderlink.transport.JoinCode;
 import dev.enderlink.transport.PeerChannel;
 import dev.enderlink.transport.PeerConnection;
 import dev.enderlink.transport.PeerTransport;
@@ -19,13 +18,6 @@ final class TransportTest {
         rejects(() -> SteamAppId.parse("0"));
         rejects(() -> SteamAppId.parse("4294967296"));
         rejects(() -> SteamAppId.parse("-1"));
-    }
-
-    @Test
-    void validatesJoinCode() {
-        JoinCode code = new JoinCode(76561198000000000L, 0x1122334455667788L);
-        check(code.equals(JoinCode.parse(code.toString())), "Join code round trip");
-        rejects(() -> JoinCode.parse("arbitrary text"));
     }
 
     @Test

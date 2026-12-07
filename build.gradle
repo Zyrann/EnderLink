@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'dev.enderlink'
-version = '0.3.4-dev'
+version = '0.4.28-dev'
 
 repositories {
     mavenCentral()

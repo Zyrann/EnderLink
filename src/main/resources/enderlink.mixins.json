@@ -4,6 +4,9 @@
   "package": "dev.enderlink.mixin",
   "plugin": "dev.enderlink.mixin.EnderLinkHooks",
   "compatibilityLevel": "JAVA_21",
-  "client": ["ClientPauseMixin", "PeerLoginMixin"],
+  "client": ["ClientPauseMixin", "PeerLoginMixin", "WorldPlayerMixin", "WorldPermissionMixin",
+    "WorldCommandMixin", "WorldLanMixin", "WorldCommandBlockMixin", "WorldServerPermissionMixin",
+    "WorldClientProfileMixin", "WorldGuestChatMixin", "SteamPlayerDisplayMixin", "SteamPlayerListMixin",
+    "SteamSocialEntryMixin", "SteamScoreboardMixin", "LevelPropertiesAccessor"],
   "injectors": {"defaultRequire": 0}
 }

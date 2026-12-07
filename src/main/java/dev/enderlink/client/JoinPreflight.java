@@ -17,12 +17,16 @@ import java.util.function.Consumer;
 
 /** Versioned frames exchanged over an admitted peer stream before handing it to Netty. */
 final class JoinPreflight {
-    private static final int MAGIC = 0x454c5002;
+    private static final int MAGIC = 0x454c5003;
     private static final int MAX_MANIFEST = 512 * 1024;
     private static final int MAX_FRAME = MAX_MANIFEST + WorldSharing.MAX_ARCHIVE + 32;
     private static final Gson JSON = new Gson();
 
-    record Offer(Compatibility.Manifest manifest, boolean acceptsPacks, byte[] archive) {}
+    record Offer(Compatibility.Manifest manifest, boolean acceptsPacks, boolean packPrompt, byte[] archive) {
+        Offer(Compatibility.Manifest manifest, boolean acceptsPacks, byte[] archive) {
+            this(manifest, acceptsPacks, false, archive);
+        }
+    }
 
     static void run(EventLoop loop, PeerTransport.Stream<?> stream, Offer local, boolean host,
                     Consumer<Offer> finished, Consumer<String> failed) {
@@ -34,7 +38,7 @@ final class JoinPreflight {
         var body = new ByteArrayOutputStream();
         try (var output = new DataOutputStream(body)) {
             output.writeInt(MAGIC);
-            output.writeBoolean(offer.acceptsPacks);
+            output.writeByte((offer.acceptsPacks ? 1 : 0) | (offer.packPrompt ? 2 : 0));
             write(output, JSON.toJson(offer.manifest).getBytes(StandardCharsets.UTF_8), MAX_MANIFEST);
             write(output, offer.archive, WorldSharing.MAX_ARCHIVE);
         }
@@ -61,10 +65,10 @@ final class JoinPreflight {
             var manifest = JSON.fromJson(new String(read(input, MAX_MANIFEST), StandardCharsets.UTF_8),
                     Compatibility.Manifest.class);
             var archive = read(input, WorldSharing.MAX_ARCHIVE);
-            if (input.available() != 0 || manifest == null || consent > 1) {
+            if (input.available() != 0 || manifest == null || consent > 2) {
                 throw new IOException("The peer sent invalid EnderLink join information.");
             }
-            return new Offer(manifest, consent == 1, archive);
+            return new Offer(manifest, consent == 1, consent == 2, archive);
         } catch (RuntimeException error) {
             throw new IOException("The peer sent invalid EnderLink join information.", error);
         }
@@ -85,6 +89,7 @@ final class JoinPreflight {
         private int sent;
         private Offer peer;
         private boolean rejecting;
+        private boolean awaitingPackChoice;
         private boolean awaitingRejectionRead;
 
         Exchange(EventLoop loop, PeerTransport.Stream<?> stream, Offer local, boolean host,
@@ -119,19 +124,21 @@ final class JoinPreflight {
                 if (host && outgoing == null) {
                     if (peer.archive.length != 0) throw new IOException("The guest sent an unexpected resource pack archive.");
                     rejecting = !local.manifest.compare(peer.manifest).ok();
+                    awaitingPackChoice = !rejecting && peer.packPrompt && local.archive.length != 0;
                     var archive = peer.acceptsPacks && !rejecting ? local.archive : WorldSharing.NO_PACKS;
-                    outgoing = encode(new Offer(local.manifest, false, archive));
+                    outgoing = encode(new Offer(local.manifest, false, awaitingPackChoice, archive));
                     if (!send()) {
                         again();
                         return;
                     }
                 }
-                if (rejecting) {
+                if (rejecting || awaitingPackChoice) {
                     awaitingRejectionRead = true;
                     drainRejection();
                     return;
                 }
-                if (!host && (peer.acceptsPacks || (!local.acceptsPacks && peer.archive.length != 0))) {
+                if (!host && (peer.acceptsPacks || (peer.packPrompt && !local.packPrompt)
+                        || (!local.acceptsPacks && peer.archive.length != 0))) {
                     throw new IOException("The host sent resource packs you didn't choose to accept.");
                 }
             } catch (IOException error) {

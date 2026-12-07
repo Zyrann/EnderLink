@@ -8,7 +8,7 @@ import net.minecraft.text.Text;
 
 import java.util.Set;
 
-final class RequiredModsScreen extends Screen {
+final class RequiredModsScreen extends PartyScreen {
     private final Screen back;
     private final ClientModRequirements requirements;
     private final Set<String> selected;
@@ -25,6 +25,7 @@ final class RequiredModsScreen extends Screen {
     protected void init() {
         int size = Math.min(360, width - 20);
         int x = (width - size) / 2;
+        usePanel(x - 5, 2, size + 10, height - 4);
         int visible = Math.max(1, (height - 91) / 23);
         var mods = requirements.candidates();
         var required = requirements.expand(selected);
@@ -50,8 +51,7 @@ final class RequiredModsScreen extends Screen {
     }
 
     private ButtonWidget button(String label, int x, int y, int width, Runnable action) {
-        return addDrawableChild(ButtonWidget.builder(Text.literal(label), ignored -> action.run())
-                .dimensions(x, y, width, 20).build());
+        return addDrawableChild(PartyUi.button(label, x, y, width, false, action));
     }
 
     private void refresh() {
@@ -63,8 +63,8 @@ final class RequiredModsScreen extends Screen {
     @Override public boolean shouldPause() { return false; }
 
     @Override
-    public void render(DrawContext context, int mouseX, int mouseY, float delta) {
-        super.render(context, mouseX, mouseY, delta);
+    protected void renderContents(DrawContext context, int mouseX, int mouseY, float delta) {
+        super.renderContents(context, mouseX, mouseY, delta);
         context.drawCenteredTextWithShadow(textRenderer, getTitle(), width / 2, 8, 0xffffff);
         String help = "Select mods that must run on guests' clients.";
         context.drawCenteredTextWithShadow(textRenderer, textRenderer.trimToWidth(help, width - 14), width / 2, 23, 0xd0d0d0);

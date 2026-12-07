@@ -9,7 +9,7 @@ import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.toast.SystemToast;
 import net.minecraft.text.Text;
 
-final class SteamSetupScreen extends Screen {
+final class SteamSetupScreen extends PartyScreen {
     private static final SystemToast.Type READY = new SystemToast.Type();
     private final Screen back;
     private final SteamService steam;
@@ -24,17 +24,16 @@ final class SteamSetupScreen extends Screen {
 
     @Override
     protected void init() {
+        int size = Math.min(width - 16, 382);
+        usePanel((width - size) / 2, Math.max(2, height / 2 - 68), size, 128);
         int x = width / 2 - 100;
         int y = height / 2 + 8;
-        retry = addDrawableChild(ButtonWidget.builder(Text.literal("Retry"), button -> steam.start())
-                .dimensions(x, y, 98, 20).build());
-        var download = addDrawableChild(ButtonWidget.builder(Text.literal("Download Steam"), button ->
-                ConfirmLinkScreen.open(this, "https://store.steampowered.com/about/"))
-                .dimensions(x + 102, y, 98, 20).build());
+        retry = addDrawableChild(PartyUi.button("Retry", x, y, 98, true, steam::start));
+        var download = addDrawableChild(PartyUi.button("Download Steam", x + 102, y, 98, false,
+                () -> ConfirmLinkScreen.open(this, "https://store.steampowered.com/about/")));
         retry.visible = supported;
         download.visible = supported;
-        addDrawableChild(ButtonWidget.builder(Text.literal("Back"), button -> close())
-                .dimensions(x, y + 24, 200, 20).build());
+        addDrawableChild(PartyUi.button("Back", x, y + 24, 200, false, this::close));
     }
 
     @Override
@@ -50,8 +49,8 @@ final class SteamSetupScreen extends Screen {
     @Override public void close() { client.setScreen(back); }
 
     @Override
-    public void render(DrawContext context, int mouseX, int mouseY, float delta) {
-        super.render(context, mouseX, mouseY, delta);
+    protected void renderContents(DrawContext context, int mouseX, int mouseY, float delta) {
+        super.renderContents(context, mouseX, mouseY, delta);
         context.drawCenteredTextWithShadow(textRenderer, getTitle(), width / 2, height / 2 - 53, 0xffffff);
         var lines = textRenderer.wrapLines(Text.literal(steam.status().message()), Math.min(350, width - 30));
         int y = height / 2 - 36;

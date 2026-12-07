@@ -38,6 +38,14 @@ class CompatibilityTest {
     }
 
     @Test
+    void refusesDifferentEnderLinkJarHashesEvenWithSameVersion() {
+        var host = new Compatibility.Manifest("1.21.1", "Fabric", "0.19.2", "1", List.of(), Set.of(), HASH);
+        var guest = new Compatibility.Manifest("1.21.1", "Fabric", "0.16.14", "1", List.of(), Set.of(), "b".repeat(128));
+        assertTrue(host.compare(guest).message().contains("JAR hashes"));
+        assertTrue(guest.compare(host).message().contains("JAR hashes"));
+    }
+
+    @Test
     void reportsOneReplacementWhenABundledModAndItsModulesDiffer() {
         var api = new Compatibility.Mod("fabric-api", "0.116.12+1.21.1", HASH);
         var base = new Compatibility.Mod("fabric-api-base", "1", "b".repeat(128), HASH);

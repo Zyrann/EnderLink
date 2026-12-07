@@ -1,6 +1,7 @@
 package dev.enderlink.client;
 
 import dev.enderlink.transport.PeerChannel;
+import dev.enderlink.transport.GuestConnection;
 import dev.enderlink.transport.PeerConnection;
 import dev.enderlink.transport.PeerTransport;
 import io.netty.channel.EventLoop;
@@ -25,12 +26,12 @@ final class MinecraftPeers {
 
     private MinecraftPeers() {}
 
-    static void accept(EventLoop loop, PeerTransport.Stream<Long> stream, MinecraftServer server) {
+    static void accept(EventLoop loop, PeerTransport.Stream<Long> stream, MinecraftServer server, boolean allowOffline) {
         if (!server.isRunning()) {
             stream.close();
             return;
         }
-        var connection = new PeerConnection(NetworkSide.SERVERBOUND, stream.remotePeer());
+        var connection = new PeerConnection(NetworkSide.SERVERBOUND, stream.remotePeer(), allowOffline);
         var channel = pipeline(stream, connection);
         channel.config().setAutoRead(false);
         connection.setInitialPacketListener(new ServerHandshakeNetworkHandler(server, connection));
@@ -54,7 +55,7 @@ final class MinecraftPeers {
     static void connect(EventLoop loop, PeerTransport.Stream<?> stream, MinecraftClient client,
                         Screen back, Consumer<Text> status, Consumer<ClientConnection> connected,
                         Consumer<String> failed) {
-        var connection = new ClientConnection(NetworkSide.CLIENTBOUND);
+        var connection = new GuestConnection();
         var channel = pipeline(stream, connection);
         var serverInfo = new ServerInfo("EnderLink", HANDSHAKE_HOST, ServerInfo.ServerType.OTHER);
         var login = new ClientLoginNetworkHandler(connection, client, serverInfo, back, false,

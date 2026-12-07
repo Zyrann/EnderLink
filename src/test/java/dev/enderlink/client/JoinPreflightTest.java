@@ -39,6 +39,25 @@ class JoinPreflightTest {
     }
 
     @Test
+    void promptsForAvailablePacksBeforeSendingBytesOrOpeningMinecraftLogin() throws Exception {
+        var guest = new JoinPreflight.Offer(manifest, false, true, WorldSharing.NO_PACKS);
+        var host = new JoinPreflight.Offer(manifest, false, new byte[]{1});
+        var outcome = exchange(host, guest);
+        assertTrue(outcome.offer.packPrompt());
+        assertArrayEquals(WorldSharing.NO_PACKS, outcome.offer.archive());
+        assertFalse(outcome.admitted);
+    }
+
+    @Test
+    void skipsThePackPromptWhenTheHostHasNoPacks() throws Exception {
+        var guest = new JoinPreflight.Offer(manifest, false, true, WorldSharing.NO_PACKS);
+        var host = new JoinPreflight.Offer(manifest, false, WorldSharing.NO_PACKS);
+        var outcome = exchange(host, guest);
+        assertFalse(outcome.offer.packPrompt());
+        assertTrue(outcome.admitted);
+    }
+
+    @Test
     void sendsCompatibilityDetailsWithoutAdmittingMismatchedGuest() throws Exception {
         var mismatched = new Compatibility.Manifest("1.21.4", "Fabric", "0.19.2", "0.2", List.of());
         var guest = new JoinPreflight.Offer(mismatched, true, WorldSharing.NO_PACKS);

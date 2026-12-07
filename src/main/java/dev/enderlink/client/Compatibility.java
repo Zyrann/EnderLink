@@ -44,9 +44,14 @@ final class Compatibility {
     }
 
     record Manifest(String minecraft, String loader, String loaderVersion, String enderlink,
-                    List<Mod> mods, Set<String> clientRegistryMods) {
+                    List<Mod> mods, Set<String> clientRegistryMods, String enderlinkHash) {
         Manifest(String minecraft, String loader, String loaderVersion, String enderlink, List<Mod> mods) {
-            this(minecraft, loader, loaderVersion, enderlink, mods, Set.of());
+            this(minecraft, loader, loaderVersion, enderlink, mods, Set.of(), "");
+        }
+
+        Manifest(String minecraft, String loader, String loaderVersion, String enderlink,
+                 List<Mod> mods, Set<String> clientRegistryMods) {
+            this(minecraft, loader, loaderVersion, enderlink, mods, clientRegistryMods, "");
         }
 
         Manifest {
@@ -59,6 +64,8 @@ final class Compatibility {
                 throw new IllegalArgumentException("Invalid client registry mod list.");
             }
             clientRegistryMods = Set.copyOf(clientRegistryMods);
+            if (enderlinkHash == null) enderlinkHash = "";
+            if (!validHash(enderlinkHash)) throw new IllegalArgumentException("Invalid EnderLink JAR hash.");
         }
 
         Result compare(Manifest guest) {
@@ -71,6 +78,9 @@ final class Compatibility {
             if (!enderlink.equals(guest.enderlink)) {
                 return Result.reject("Host uses EnderLink " + enderlink + ", you're on " + guest.enderlink
                         + ". Use the same EnderLink version as the host.");
+            }
+            if (!enderlinkHash.equals(guest.enderlinkHash)) {
+                return Result.reject("The host and guest have different EnderLink JAR hashes. Install the same EnderLink JAR on both computers.");
             }
             Map<String, Mod> actual = index(guest.mods);
             var missingClientRegistryMods = clientRegistryMods.stream().filter(id -> !actual.containsKey(id)).sorted().toList();
@@ -196,8 +206,12 @@ final class Compatibility {
             mods.add(new Mod(metadata.getId(), metadata.getVersion().getFriendlyString(), hash, download));
         }
         mods.sort(Comparator.comparing(Mod::id));
+        String jarHash = artifactHash(fabric.getModContainer("enderlink").orElseThrow(), hashes);
+        if (jarHash.isEmpty() && !fabric.isDevelopmentEnvironment()) {
+            throw new IOException("EnderLink couldn't verify its installed JAR. Reinstall the packaged EnderLink mod.");
+        }
         return new Manifest(version(fabric, "minecraft"), "Fabric", version(fabric, "fabricloader"),
-                version(fabric, "enderlink"), mods, clientRegistryMods);
+                version(fabric, "enderlink"), mods, clientRegistryMods, jarHash);
     }
 
     static ModContainer sharedRoot(ModContainer mod, boolean hosting) {
