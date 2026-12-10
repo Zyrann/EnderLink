@@ -1,6 +1,6 @@
 # EnderLink
 
-Play your Minecraft singleplayer world with Steam friends. Host and join from inside Minecraft without port forwarding or renting a server.
+Play your Minecraft singleplayer world with friends. Host and join from inside Minecraft without port forwarding or renting a server.
 
 **[Download EnderLink 0.4.28-dev](https://github.com/Zyrann/EnderLink/releases/download/v0.4.28-dev/enderlink-0.4.28-dev.jar)** · [Release notes](https://github.com/Zyrann/EnderLink/releases/tag/v0.4.28-dev)
 
@@ -46,6 +46,28 @@ To share resource packs, turn sharing on in **Packs** and use **+** to add the p
 Open **Friends** to message a Steam friend, mute a conversation, start a group, or respond to a world invite. Unsent direct-message drafts survive a restart. A group can include the creator and up to seven friends. Group chats work while the creator's EnderLink client is connected. Chat history is kept for the session.
 
 Players appear under their Steam display names in EnderLink worlds. The underlying player UUID keeps inventory, stats, and advancements attached to the same player. In **EnderLink World**, players can vote to grant access for one command or for 10, 15, or 20 seconds. Everyone except the recipient must approve within 30 seconds. Approved privileged commands are recorded in the world's integrity log.
+
+## Route selection in the 0.6.0-dev source build
+
+In **Host → General**, choose **Auto**, **Steam Relay**, or **Epic P2P**. Auto keeps Steam invitations working and also offers the Epic route when both services are configured. EnderLink compares round-trip measurements from admitted connections and uses the faster measured route. It uses the available route if the other is unavailable, and prefers Steam on ties or when Epic has no measurement. The comparison has a short time limit so a slow route cannot hold up a working join. **F7** and **/enderlink netstat** show the active backend and route. A direct Epic connection can share network addresses with the peer.
+
+Epic mode supports players without Steam. On both computers, use the same Windows x64 Epic C SDK release and the same EOS product and deployment with a P2P-capable game client policy. Place the SDK's `EOSSDK-Win64-Shipping.dll` in `mods/enderlink/natives/` and put the local deployment configuration in `config/enderlink-eos.json`. On first use, EnderLink writes an example configuration if the real file is missing. It signs in with Device ID, which requires neither an Epic account nor the Epic Games Launcher. Keep the local client configuration out of source control. [EOS Windows SDK](https://dev.epicgames.com/docs/epic-online-services/platforms/windows) · [Epic client policies](https://dev.epicgames.com/docs/epic-online-services/eos-fundamentals/client-and-client-policy/client-policy-guide)
+
+The host can copy an `AUTO:`, `STEAM:`, or `EPIC:` code from the General tab after sharing starts. The guest pastes it under **Friends → Join code**. Standalone Epic guests need in-game host approval, and world passwords still apply. A Steam member list or whitelist still requires proof of the approved Steam identity, even when Auto selects Epic for the game traffic. Steam and standalone Epic accounts have separate identities. Devices using a linked Auto route retain the same Steam-based player identity.
+
+Epic tries direct UDP and can fall back to Epic's relay. The EOS API exposes Direct or Relay without a named relay location. Steam reports its own relay code and pending reliable bytes. Epic reports the EnderLink pending bytes for that peer. Existing Steam social features, ready checks, and host pass use Steam. [Epic P2P guide](https://dev.epicgames.com/docs/epic-online-services/multiplayer/nat-p2p-interface/p2p-guide/p2p-intro) · [Valve connection metrics](https://partner.steamgames.com/doc/api/steamnetworkingtypes)
+
+## Session tools
+
+Open **Host → Session tools** before sharing, or open the globe menu while in the world.
+
+- **Backup settings** controls the automatic backup interval and how many backups to keep. The default is 15 minutes and five copies. Enter 0 for the interval to turn off automatic backups. Backups are ZIP files in the save's `enderlink/backups` folder. Closing Minecraft normally also flushes the hosted world to disk. Larger backups can pause the world while files are copied.
+- **Ready check** asks the selected members or the connected guests if they are ready. **Find best host** compares Steam relay latency estimates for the group. It recommends a candidate when every route is available and supports up to eight friends plus you.
+- **Network dashboard** opens from Session tools or with **F7** during an EnderLink game. It shows ping, estimated packet loss, route or relay, and send and receive rates. The host sees each guest's link. Guests also see the host's view of the group. A sustained bad connection triggers a warning.
+- **Automatic reconnect** tries the same Steam host after an unexpected network drop. You can cancel at any time. Leaving on purpose, getting kicked, or receiving a **Host leaving** notice stops the retry.
+- **Pass hosting** offers a connected Steam friend a saved copy of the world. If they accept, the old host saves and closes the session before the transfer starts. The recipient can host the imported copy. The two computers need matching mod files, and the save transfer is limited to 256 MiB compressed. The original stays on the old host's computer.
+
+Automatic crash takeover and continuous world synchronization are still pending. [Phase 4 development report](docs/phase-4-report.md)
 
 ## If you can't join
 

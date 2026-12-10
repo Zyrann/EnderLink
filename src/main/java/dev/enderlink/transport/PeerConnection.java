@@ -3,14 +3,13 @@ package dev.enderlink.transport;
 import com.mojang.authlib.GameProfile;
 import net.minecraft.network.ClientConnection;
 import net.minecraft.network.NetworkSide;
-import dev.enderlink.world.WorldIdentities;
 
 import java.util.UUID;
 
 /** Marks connections whose underlying network is an EnderLink peer stream. */
 public final class PeerConnection extends ClientConnection {
     private final UUID profileId;
-    private final long steamId;
+    private final PeerIdentity peer;
     private final boolean allowOffline;
 
     public PeerConnection(NetworkSide side, long authenticatedSteamId) {
@@ -18,14 +17,17 @@ public final class PeerConnection extends ClientConnection {
     }
 
     public PeerConnection(NetworkSide side, long authenticatedSteamId, boolean allowOffline) {
+        this(side, PeerIdentity.steam(authenticatedSteamId), allowOffline);
+    }
+
+    public PeerConnection(NetworkSide side, PeerIdentity peer, boolean allowOffline) {
         super(side);
-        if (authenticatedSteamId == 0) throw new IllegalArgumentException("Missing Steam player identity.");
-        steamId = authenticatedSteamId;
+        this.peer = peer;
         this.allowOffline = allowOffline;
-        profileId = WorldIdentities.steamUuid(authenticatedSteamId);
+        profileId = peer.uuid();
     }
 
     public GameProfile profile(String name) { return new GameProfile(profileId, name); }
-    public long steamId() { return steamId; }
+    public PeerIdentity peer() { return peer; }
     public boolean allowOffline() { return allowOffline; }
 }

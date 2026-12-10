@@ -6,19 +6,26 @@ import net.minecraft.world.level.LevelInfo;
 
 import dev.enderlink.steam.SteamService;
 import dev.enderlink.transport.GuestConnection;
+import dev.enderlink.transport.JoinCode;
+import dev.enderlink.transport.PeerIdentity;
 import dev.enderlink.world.HostWorld;
 import dev.enderlink.world.JoinProtection;
 import dev.enderlink.world.WorldCommands;
+import dev.enderlink.world.WorldBackups;
 import net.fabricmc.loader.api.FabricLoader;
 import dev.enderlink.SafeMode;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
 import net.fabricmc.fabric.api.client.screen.v1.Screens;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.option.KeyBinding;
+import net.minecraft.client.util.InputUtil;
 import net.minecraft.client.gui.screen.ConfirmScreen;
 import net.minecraft.client.gui.screen.GameMenuScreen;
 import net.minecraft.client.gui.screen.Screen;
@@ -40,6 +47,7 @@ import net.minecraft.util.WorldSavePath;
 import net.minecraft.util.path.SymlinkValidationException;
 import net.minecraft.world.level.storage.LevelSummary;
 import org.slf4j.LoggerFactory;
+import org.lwjgl.glfw.GLFW;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -62,7 +70,8 @@ public final class EnderLinkClient implements ClientModInitializer {
 
     private record NoticeKey(long peer, SteamService.NoticeKind kind) {}
     private record PendingNotice(SteamService.Notice notice, long expiresAt, boolean presented) {}
-    private record HostedLaunch(Path folder, JoinProtection access, List<Path> packs, byte[] archive) {}
+    private record HostedLaunch(Path folder, JoinProtection access, List<Path> packs, byte[] archive,
+                                TransportManager.Mode transport) {}
 
     private final Map<NoticeKey, PendingNotice> notices = new LinkedHashMap<>();
     private final ClientWorldFiles worldFiles = new ClientWorldFiles();
@@ -70,7 +79,12 @@ public final class EnderLinkClient implements ClientModInitializer {
     private final SteamPlayerNames names = new SteamPlayerNames();
     private final AtomicLong hostingGeneration = new AtomicLong();
     private SteamService steam;
+    private TransportManager transports;
+    private PartySession party;
+    private HostPass hostPass;
+    private KeyBinding dashboardKey;
     private volatile IntegratedServer hostServer;
+    private volatile Set<Long> connectedGuests = Set.of();
     private volatile List<Path> hostedPacks = List.of();
     private HostedLaunch pendingHostWorld;
     private boolean pendingHostCreation;
@@ -80,16 +94,53 @@ public final class EnderLinkClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         instance = this;
+        try {
+            dashboardKey = KeyBindingHelper.registerKeyBinding(new KeyBinding("EnderLink network dashboard",
+                    InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_F7, "EnderLink"));
+        } catch (RuntimeException | LinkageError error) {
+            LoggerFactory.getLogger("EnderLink").warn(
+                    "Couldn't register the network dashboard shortcut. Open the dashboard from Session tools.", error);
+        }
         steam = new SteamService(notice -> MinecraftClient.getInstance().execute(() -> receive(notice)),
                 message -> chat.enqueue(steam, message), group -> chat.enqueue(steam, group),
                 (peer, kind) -> MinecraftClient.getInstance().execute(() -> sentWorldAction(peer, kind)));
+        transports = new TransportManager(steam, FabricLoader.getInstance().getGameDir());
+        Netstat.register(steam, transports::metrics);
+        party = new PartySession(steam, EnderLinkClient::worldFileNotice);
+        hostPass = new HostPass(steam, EnderLinkClient::worldFileNotice, this::openTransferredWorld);
+        steam.receivePartySignals(signal -> {
+            var client = MinecraftClient.getInstance();
+            client.execute(() -> {
+                if (SafeMode.failure() == null && !hostPass.receive(client, signal)) party.receive(client, signal);
+            });
+        });
         worldFiles.register();
+        GuestReconnect.register();
+        NetworkRoster.register(steam);
+        WorldBackups.register(EnderLinkClient::sharing, message ->
+                MinecraftClient.getInstance().execute(() -> worldFileNotice(message)));
         WorldCommands.register();
         WorldControls.register();
         ServerLifecycleEvents.SERVER_STARTING.register(HostWorld::load);
         ServerLifecycleEvents.SERVER_STOPPED.register(HostWorld::stop);
+        ServerLifecycleEvents.SERVER_STOPPED.register(hostPass::serverStopped);
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
+            if (server == hostServer) {
+                var world = HostWorld.get(server);
+                if (world != null) steam.allowReconnect(world.steamId(handler.player.getUuid()));
+            }
+        });
         ServerTickEvents.END_SERVER_TICK.register(server -> {
-            if (server instanceof IntegratedServer integrated) names.publish(integrated);
+            if (server instanceof IntegratedServer integrated) {
+                names.publish(integrated);
+                if (integrated == hostServer) {
+                    var world = HostWorld.get(server);
+                    if (world != null) connectedGuests = server.getPlayerManager().getPlayerList().stream()
+                            .map(player -> world.steamId(player.getUuid()))
+                            .filter(id -> id != 0 && id != steam.localPeer())
+                            .collect(java.util.stream.Collectors.toUnmodifiableSet());
+                }
+            }
         });
         ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
             try {
@@ -107,14 +158,22 @@ public final class EnderLinkClient implements ClientModInitializer {
                 if (!SafeMode.worldHooksReady()) {
                     SafeMode.disable("EnderLink could not verify the world permission hooks. Check latest.log for mod conflicts.");
                 }
-                if (SafeMode.failure() == null) steam.start();
             } catch (RuntimeException | LinkageError error) {
                 hookFailed("load the Minecraft login hook", error);
             }
+            if (SafeMode.failure() == null) {
+                try {
+                    steam.start();
+                } catch (RuntimeException | LinkageError error) {
+                    hookFailed("start Steam networking", error);
+                }
+            }
         });
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            stopHosting();
             chat.flush();
             worldFiles.clear();
+            transports.close();
             steam.close();
         });
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
@@ -145,6 +204,14 @@ public final class EnderLinkClient implements ClientModInitializer {
             return;
         }
         chat.tick(steam);
+        hostPass.tick();
+        NetworkWarnings.tick(client, steam);
+        while (dashboardKey != null && dashboardKey.wasPressed()) {
+            if (!(client.currentScreen instanceof NetworkDashboardScreen) && client.world != null && (sharing(client.getServer())
+                    || client.getNetworkHandler() != null && client.getNetworkHandler().getConnection() instanceof GuestConnection)) {
+                client.setScreen(new NetworkDashboardScreen(client.currentScreen, steam, transports::metrics));
+            }
+        }
         if (hostServer != null && hostServer != client.getServer()) stopHosting();
         if (pendingHostWorld != null || pendingHostCreation) {
             if (client.currentScreen instanceof TitleScreen || client.currentScreen instanceof HostWorldScreen) {
@@ -181,7 +248,7 @@ public final class EnderLinkClient implements ClientModInitializer {
         if (steam.status().ready()) {
             steamReady();
         } else {
-            client.setScreen(new SteamSetupScreen(client.currentScreen, steam));
+            toast(STEAM_TOAST, "Steam", steam.status().message());
         }
     }
 
@@ -323,6 +390,10 @@ public final class EnderLinkClient implements ClientModInitializer {
     }
 
     private void openHostPicker(MinecraftClient client, Screen back) {
+        if (hostPass.sending()) {
+            worldFileNotice("Wait for the world handoff to finish before hosting again.");
+            return;
+        }
         if (SafeMode.failure() != null) {
             openFriends(client, back);
             return;
@@ -343,8 +414,10 @@ public final class EnderLinkClient implements ClientModInitializer {
             var packPreferences = WorldPackPreferences.load(folder, packs);
             var details = new HostSetupScreen.WorldDetails(world.getDisplayName(), world.getVersion().getString(),
                     world.getLevelInfo());
-            client.setScreen(new HostSetupScreen(picker, details, folder, steam, access, packs, packPreferences, null, null,
-                    (setup, settings) -> launchHostedWorld(client, setup, world, folder, settings)));
+            var screen = new HostSetupScreen(picker, details, folder, steam, access, packs, packPreferences, null, null,
+                    (setup, settings) -> launchHostedWorld(client, setup, world, folder, settings));
+            wireSessionTools(client, screen, folder);
+            client.setScreen(screen);
         } catch (IOException error) {
             client.setScreen(new net.minecraft.client.gui.screen.DisconnectedScreen(picker,
                     Text.literal("Could not open host setup"), Text.literal(error.getMessage())));
@@ -364,7 +437,7 @@ public final class EnderLinkClient implements ClientModInitializer {
                                 session.save(settings.name());
                             }
                         }
-                        pendingHostWorld = new HostedLaunch(folder, settings.access(), settings.packs(), archive);
+                        pendingHostWorld = new HostedLaunch(folder, settings.access(), settings.packs(), archive, settings.transport());
                         client.createIntegratedServerLoader().start(world.getName(), () -> {
                             pendingHostWorld = null;
                             setup.failed("World loading was cancelled. You can try again.");
@@ -385,17 +458,17 @@ public final class EnderLinkClient implements ClientModInitializer {
 
     private void startSelectedWorld(MinecraftClient client, HostedLaunch launch) {
         startConfiguredSharing(client, client.getServer(), launch.folder(), launch.access(), launch.packs(),
-                launch::archive);
+                launch::archive, launch.transport());
     }
 
     private void startConfiguredSharing(MinecraftClient client, IntegratedServer server, Path folder,
-                                        JoinProtection access, List<Path> packs, PackArchive archive) {
+                                        JoinProtection access, List<Path> packs, PackArchive archive, TransportManager.Mode transport) {
         try {
             var requirements = ClientModRequirements.capture();
             var namespaces = ClientModRequirements.syncedNamespaces();
             var selectedMods = requirements.expand(requirements.suggest(namespaces));
             var clientRegistryMods = ClientModRequirements.clientRegistryMods(FabricLoader.getInstance().getAllMods(), namespaces);
-            startSharing(client, server, folder, access, selectedMods, clientRegistryMods, packs, archive, message -> {
+            startSharing(client, server, folder, access, selectedMods, clientRegistryMods, packs, archive, transport, message -> {
                         if (!"Your world is shared.".equals(message)) client.execute(() ->
                                 toast(SAFETY_TOAST, "EnderLink hosting", message));
                     });
@@ -412,10 +485,14 @@ public final class EnderLinkClient implements ClientModInitializer {
             return;
         }
         var friends = new FriendsScreen(back, this);
-        client.setScreen(steam.status().ready() ? friends : new SteamSetupScreen(friends, steam));
+        client.setScreen(friends);
     }
 
     private void openCurrentWorldHosting(MinecraftClient client, Screen back) {
+        if (hostPass.sending()) {
+            worldFileNotice("Wait for the world handoff to finish before hosting again.");
+            return;
+        }
         if (SafeMode.failure() != null) {
             openFriends(client, back);
             return;
@@ -436,12 +513,59 @@ public final class EnderLinkClient implements ClientModInitializer {
             if (sharing(server) && packPreferences.enabled()) {
                 packPreferences = new WorldPackPreferences(true, hostedPacks);
             }
-            client.setScreen(new HostSetupScreen(back, details, folder, steam, access, packs, packPreferences,
+            var screen = new HostSetupScreen(back, details, folder, steam, access, packs, packPreferences,
                     this::stopHosting, this::openAdvancedHosting,
-                    (setup, settings) -> startCurrentWorld(client, server, folder, setup, settings)));
+                    (setup, settings) -> startCurrentWorld(client, server, folder, setup, settings));
+            wireSessionTools(client, screen, folder);
+            client.setScreen(screen);
         } catch (IOException error) {
             client.setScreen(new net.minecraft.client.gui.screen.DisconnectedScreen(back,
                     Text.literal("Could not open host setup"), Text.literal(readableError(error))));
+        }
+    }
+
+    private void wireSessionTools(MinecraftClient client, HostSetupScreen setup, Path folder) {
+        setup.transports(transports, TransportManager.Mode.load(folder));
+        setup.sessionTools((back, members) -> {
+            var server = client.getServer();
+            boolean currentWorld = sharing(server) && folder.equals(server.getSavePath(WorldSavePath.ROOT)
+                    .toAbsolutePath().normalize());
+            Set<Long> players = currentWorld ? connectedGuests : members;
+            var screen = new PartySessionScreen(back, party, players, folder,
+                    new PartySessionScreen.SteamServiceAccess(
+                            () -> client.setScreen(new NetworkDashboardScreen(client.currentScreen, steam, transports::metrics)),
+                            currentWorld ? () -> client.setScreen(new HostPassScreen(client.currentScreen, party, players,
+                                    peer -> hostPass.offer(server, folder, peer, connectedGuests))) : null));
+            client.setScreen(screen);
+        });
+    }
+
+    private void openTransferredWorld(Path folder) {
+        var client = MinecraftClient.getInstance();
+        if (client.world != null || client.getServer() != null || SafeMode.failure() != null) return;
+        try {
+            var access = JoinProtection.load(folder);
+            var available = WorldSharing.availablePacks(client.getResourcePackDir(), folder);
+            var preferences = WorldPackPreferences.load(folder, available);
+            List<Path> packs = preferences.sharedPacks();
+            byte[] archive;
+            try {
+                archive = WorldSharing.createArchive(packs);
+            } catch (IOException missingPacks) {
+                archive = WorldSharing.NO_PACKS;
+                packs = List.of();
+                worldFileNotice("The transferred world is ready. Its packs couldn't be shared on this computer.");
+            }
+            pendingHostWorld = new HostedLaunch(folder.toAbsolutePath().normalize(), access, packs, archive, TransportManager.Mode.STEAM);
+            Screen back = client.currentScreen == null ? new TitleScreen() : client.currentScreen;
+            client.createIntegratedServerLoader().start(folder.getFileName().toString(), () -> {
+                pendingHostWorld = null;
+                client.setScreen(back);
+                worldFileNotice("The transferred world is saved. Open it from Host when you're ready.");
+            });
+        } catch (IOException | RuntimeException error) {
+            pendingHostWorld = null;
+            worldFileNotice("The transferred world is saved but couldn't open. " + readableError(error));
         }
     }
 
@@ -466,7 +590,7 @@ public final class EnderLinkClient implements ClientModInitializer {
                 if (client.getServer() != server || client.currentScreen != setup) return;
                 client.setScreen(null);
                 startConfiguredSharing(client, server, folder, settings.access(), settings.packs(),
-                        () -> WorldSharing.createArchive(settings.packs()));
+                        () -> WorldSharing.createArchive(settings.packs()), settings.transport());
             });
         });
     }
@@ -510,7 +634,7 @@ public final class EnderLinkClient implements ClientModInitializer {
                 client.setScreen(null);
                 result.accept("Preparing this world's EnderLink sharing…");
                 startSharing(client, server, world, protection.get(), requiredMods, clientRegistryMods, List.copyOf(selected),
-                        () -> WorldSharing.createArchive(selected), result);
+                        () -> WorldSharing.createArchive(selected), TransportManager.Mode.STEAM, result);
             }));
         } catch (IOException error) {
             result.accept(readableError(error));
@@ -527,7 +651,7 @@ public final class EnderLinkClient implements ClientModInitializer {
 
     private void startSharing(MinecraftClient client, IntegratedServer server, Path world, JoinProtection settings,
                               Set<String> requiredMods, Set<String> clientRegistryMods, List<Path> selectedPacks, PackArchive packs,
-                              Consumer<String> result) {
+                              TransportManager.Mode mode, Consumer<String> result) {
         hostServer = server;
         hostedPacks = selectedPacks;
         long generation = hostingGeneration.incrementAndGet();
@@ -535,14 +659,30 @@ public final class EnderLinkClient implements ClientModInitializer {
             try {
                 var manifest = Compatibility.capture(true, requiredMods, clientRegistryMods);
                 var offer = new JoinPreflight.Offer(manifest, false, packs.read());
-                client.execute(() -> {
+                var epic = mode == TransportManager.Mode.STEAM ? CompletableFuture.<PeerIdentity>completedFuture(null)
+                        : transports.startEpic();
+                epic.whenComplete((epicId, unavailable) -> client.execute(() -> {
                     if (hostingGeneration.get() != generation || client.getServer() != server || SafeMode.failure() != null) return;
+                    boolean steamOnline = mode != TransportManager.Mode.EPIC && steam.status().ready();
+                    if (!steamOnline && epicId == null) {
+                        result.accept(unavailable == null ? steam.status().message() : TransportManager.reason(unavailable));
+                        return;
+                    }
                     server.execute(() -> {
                         if (hostingGeneration.get() != generation || !server.isRunning()) return;
                         try {
                             settings.save(world);
-                            HostWorld.enable(server, steam.localPeer());
-                            steam.host(settings, stream -> JoinPreflight.run(steam.loop(), stream, offer, true, ignored -> {
+                            var accounts = new java.util.HashSet<PeerIdentity>();
+                            if (steam.status().ready() && steam.localPeer() != 0) accounts.add(PeerIdentity.steam(steam.localPeer()));
+                            if (epicId != null) accounts.add(epicId);
+                            HostWorld.enable(server, accounts, steamOnline ? PeerIdentity.Backend.STEAM : PeerIdentity.Backend.EPIC);
+                            if (epicId != null) transports.host(client, settings, steamOnline, (stream, peer) ->
+                                    JoinPreflight.run(transports.epicLoop(), stream, offer, true, ignored -> {
+                                        if (hostServer != server || SafeMode.failure() != null) stream.close();
+                                        else MinecraftPeers.accept(transports.epicLoop(), stream, peer, server, settings.allowOffline());
+                                    }, reason -> LoggerFactory.getLogger("EnderLink").info("Epic join stopped during compatibility: {}", reason)),
+                                    result);
+                            if (steamOnline) steam.host(settings, stream -> JoinPreflight.run(steam.loop(), stream, offer, true, ignored -> {
                                 if (hostServer != server || SafeMode.failure() != null) {
                                     stream.close();
                                     return;
@@ -553,14 +693,15 @@ public final class EnderLinkClient implements ClientModInitializer {
                                     stream.close();
                                     hookFailed("open the Minecraft login channel", error);
                                 }
-                            }, reason -> LoggerFactory.getLogger("EnderLink").info("Steam join stopped during compatibility: {}", reason)), result);
+                            }, reason -> LoggerFactory.getLogger("EnderLink").info("Steam join stopped during compatibility: {}", reason),
+                                    packet -> transports.acceptProof(stream.remotePeer(), packet)), result);
                         } catch (IOException | IllegalArgumentException error) {
                             client.execute(() -> result.accept("Could not share this world. " + readableError(error)));
                         } catch (RuntimeException | LinkageError error) {
                             hookFailed("enable world protection", error);
                         }
                     });
-                });
+                }));
             } catch (IOException error) {
                 client.execute(() -> {
                     if (hostingGeneration.get() == generation) result.accept(readableError(error));
@@ -577,15 +718,19 @@ public final class EnderLinkClient implements ClientModInitializer {
 
     void stopHosting() {
         hostingGeneration.incrementAndGet();
+        var guests = connectedGuests;
+        connectedGuests = Set.of();
         hostServer = null;
         hostedPacks = List.of();
+        if (!guests.isEmpty() && party != null) party.announceLeaving(guests);
+        transports.stopHosting();
         if (!steam.loop().isShuttingDown()) steam.stopHosting();
     }
 
     public static boolean sharing(IntegratedServer server) {
         var link = instance;
         return server != null && SafeMode.failure() == null && link != null
-                && link.hostServer == server && link.steam.hosting();
+                && link.hostServer == server && (link.steam.hosting() || link.transports.sharing());
     }
 
     static String steamDisplayName(long peer) {
@@ -609,6 +754,7 @@ public final class EnderLinkClient implements ClientModInitializer {
                 }
                 stopHosting();
                 var title = new TitleScreen();
+                if (client.world != null) client.world.disconnect();
                 client.disconnect(title);
                 join(new FriendsScreen(title, this), peer);
             }, Text.literal("Leave your current world?"), Text.literal("EnderLink will connect you to your friend's world.")));
@@ -618,7 +764,37 @@ public final class EnderLinkClient implements ClientModInitializer {
             openFriends(client, returnTo);
             return;
         }
-        JoiningScreen.connect(client, returnTo, worldFiles, steam, peer, null, "");
+        var alternate = steam.friends().stream().filter(friend -> friend.id() == peer && !friend.epicRoute().isEmpty())
+                .map(friend -> PeerIdentity.epic(friend.epicRoute())).findFirst().orElse(null);
+        JoiningScreen.connect(client, returnTo, worldFiles,
+                transports.route(new JoinCode(PeerIdentity.steam(peer), alternate)), null, "");
+    }
+
+    void joinCode(Screen back, JoinCode code) {
+        if (code.peer().backend() == PeerIdentity.Backend.STEAM && code.alternate() == null) {
+            join(back, code.peer().steamId());
+            return;
+        }
+        var client = MinecraftClient.getInstance();
+        if (client.world != null) {
+            client.setScreen(new ConfirmScreen(confirmed -> {
+                if (!confirmed) {
+                    client.setScreen(back);
+                    return;
+                }
+                stopHosting();
+                var title = new TitleScreen();
+                if (client.world != null) client.world.disconnect();
+                client.disconnect(title);
+                joinCode(new FriendsScreen(title, this), code);
+            }, Text.literal("Leave your current world?"), Text.literal("EnderLink will connect you to your friend's world.")));
+            return;
+        }
+        if (SafeMode.failure() != null) {
+            openFriends(client, back);
+            return;
+        }
+        JoiningScreen.connect(client, back, worldFiles, transports.route(code), null, "");
     }
 
     List<SteamService.Notice> notices() {

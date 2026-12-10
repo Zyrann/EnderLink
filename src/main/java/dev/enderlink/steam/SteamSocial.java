@@ -22,6 +22,7 @@ import static dev.enderlink.steam.SteamNative.*;
 final class SteamSocial implements AutoCloseable {
     private static final int INVITES_CHANNEL = 731;
     private static final int CHAT_CHANNEL = 732;
+    private static final int PARTY_CHANNEL = 733;
     private static final String PRESENCE_KEY = "enderlink_world";
     private static final String HOSTING = "1";
     private static final String MEMBERS_WORLD = "members";
@@ -87,8 +88,10 @@ final class SteamSocial implements AutoCloseable {
             boolean online = online(state);
             String presence = online ? friends.getFriendRichPresence(id, PRESENCE_KEY) : "";
             boolean membersWorld = MEMBERS_WORLD.equals(presence);
+            String epic = online ? friends.getFriendRichPresence(id, "enderlink_epic_route") : "";
             result.add(new SteamService.Friend(SteamNativeHandle.getNativeHandle(id), friends.getFriendPersonaName(id),
-                    online, HOSTING.equals(presence) || membersWorld, membersWorld));
+                    online, HOSTING.equals(presence) || membersWorld, membersWorld,
+                    epic != null && epic.matches("[0-9a-f]{32}") ? epic : ""));
         }
         result.sort(Comparator.comparing(SteamService.Friend::hosting).reversed()
                 .thenComparing(SteamService.Friend::online, Comparator.reverseOrder())
@@ -104,6 +107,8 @@ final class SteamSocial implements AutoCloseable {
         return friends.setRichPresence(PRESENCE_KEY, membersWorld ? MEMBERS_WORLD : hosting ? HOSTING : "");
     }
 
+    void publishEpicRoute(String epicId) { friends.setRichPresence("enderlink_epic_route", epicId); }
+
     void send(long peer, SteamService.NoticeKind kind) throws IOException {
         sendPacket(peer, encode(kind), INVITES_CHANNEL);
     }
@@ -114,6 +119,26 @@ final class SteamSocial implements AutoCloseable {
 
     void send(GroupPacket packet) throws IOException {
         sendPacket(packet.peer(), packet.encode(), CHAT_CHANNEL);
+    }
+
+    void send(PartySignal signal) throws IOException {
+        sendPacket(signal.peer(), signal.encode(), PARTY_CHANNEL);
+    }
+
+    void pollParty(Consumer<PartySignal> receiver) {
+        for (int i = 0; i < 8; i++) {
+            if (api.number(MESSAGES + "ReceiveMessagesOnChannel", messages, PARTY_CHANNEL, received, 1) != 1) return;
+            Pointer message = received[0];
+            try {
+                int size = message.getInt(8);
+                long peer = api.steamId(message.share(MESSAGE_IDENTITY_OFFSET));
+                if (size <= 0 || size > PartySignal.MAX_PACKET || !isFriend(peer)) continue;
+                var signal = PartySignal.decode(peer, message.getPointer(0).getByteArray(0, size));
+                if (signal != null) receiver.accept(signal);
+            } finally {
+                api.call("SteamNetworkingMessage_t_Release", message);
+            }
+        }
     }
 
     private void sendPacket(long peer, byte[] payload, int channel) throws IOException {

@@ -1,6 +1,9 @@
 package dev.enderlink.client;
 
 import dev.enderlink.steam.SteamService;
+import dev.enderlink.transport.GuestConnection;
+import dev.enderlink.transport.PeerTransport;
+import io.netty.channel.EventLoop;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.ConfirmScreen;
@@ -12,30 +15,61 @@ import net.minecraft.text.Text;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CompletableFuture;
 import java.io.IOException;
+import java.util.function.Consumer;
 
 final class JoiningScreen extends PartyScreen {
+    interface Connector {
+        Runnable dial(String password, Consumer<Link> connected, Consumer<String> failed,
+                      Consumer<String> passwordNeeded);
+    }
+
+    record Link(EventLoop loop, PeerTransport.Stream<?> stream, SteamService steam, long steamId) {}
+    record Route(String label, Connector connector) {
+        static Route steam(SteamService steam, long peer) {
+            return new Route("Steam", (password, connected, failed, passwordNeeded) ->
+                    steam.join(peer, password, stream -> connected.accept(new Link(steam.loop(), stream, steam, peer)),
+                            failed, passwordNeeded));
+        }
+    }
     private final Screen back;
     private volatile long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
     private final ClientWorldFiles worldFiles;
+    private final GuestReconnect.Recovery recovery;
     private volatile Text status = Text.literal("Connecting through Steam…");
     private ClientConnection connection;
     private volatile boolean cancelled;
     private Runnable cancelJoin = () -> {};
 
-    JoiningScreen(Screen back, ClientWorldFiles worldFiles) {
-        super(Text.literal("Joining a friend's world"));
+    private JoiningScreen(Screen back, ClientWorldFiles worldFiles, GuestReconnect.Recovery recovery, int attempt) {
+        super(Text.literal(recovery == null ? "Joining a friend's world"
+                : "Reconnecting (" + attempt + "/" + ReconnectPolicy.MAX_ATTEMPTS + ")"));
         this.back = back;
         this.worldFiles = worldFiles;
+        this.recovery = recovery;
     }
 
     static void connect(MinecraftClient client, Screen back, ClientWorldFiles worldFiles,
                         SteamService steam, long peer, Boolean acceptPacks, String password) {
-        var joining = new JoiningScreen(back, worldFiles);
-        client.setScreen(joining);
-        joining.join(steam, peer, acceptPacks, password);
+        connect(client, back, worldFiles, Route.steam(steam, peer), acceptPacks, password);
     }
 
-    private void join(SteamService steam, long peer, Boolean acceptPacks, String password) {
+    static void connect(MinecraftClient client, Screen back, ClientWorldFiles worldFiles,
+                        Route route, Boolean acceptPacks, String password) {
+        var joining = new JoiningScreen(back, worldFiles, null, 0);
+        client.setScreen(joining);
+        joining.join(route, acceptPacks, password);
+    }
+
+    static JoiningScreen reconnect(MinecraftClient client, Screen back, ClientWorldFiles worldFiles,
+                                   SteamService steam, long peer, GuestReconnect.Recovery recovery, int attempt) {
+        var joining = new JoiningScreen(back, worldFiles, recovery, attempt);
+        client.setScreen(joining);
+        // A new connection asks again before accepting world packs or submitting a password.
+        joining.join(Route.steam(steam, peer), null, "");
+        return joining;
+    }
+
+    private void join(Route route, Boolean acceptPacks, String password) {
         var minecraft = client;
         status = Text.literal("Checking installed mods…");
         CompletableFuture.runAsync(() -> {
@@ -43,8 +77,9 @@ final class JoiningScreen extends PartyScreen {
                 var local = Compatibility.capture(false);
                 minecraft.execute(() -> {
                     if (cancelled || minecraft.currentScreen != this) return;
-                    status = Text.literal("Connecting through Steam…");
-                    cancelJoin = steam.join(peer, password, stream -> {
+                    status = Text.literal("Connecting through " + route.label() + "…");
+                    cancelJoin = route.connector().dial(password, link -> {
+                        var stream = link.stream();
                         if (cancelled) {
                             stream.close();
                             return;
@@ -53,7 +88,7 @@ final class JoiningScreen extends PartyScreen {
                         status = Text.literal("Checking compatibility with the host…");
                         var hello = new JoinPreflight.Offer(local, Boolean.TRUE.equals(acceptPacks),
                                 acceptPacks == null, WorldSharing.NO_PACKS);
-                        JoinPreflight.run(steam.loop(), stream, hello, false, offer -> {
+                        JoinPreflight.run(link.loop(), stream, hello, false, offer -> {
                             var comparison = offer.manifest().compare(local);
                             if (!comparison.ok()) {
                                 stream.close();
@@ -66,7 +101,7 @@ final class JoiningScreen extends PartyScreen {
                                 minecraft.execute(() -> {
                                     if (!showPrompt()) return;
                                     minecraft.setScreen(new ConfirmScreen(choice ->
-                                            connect(minecraft, back, worldFiles, steam, peer, choice, password),
+                                            connect(minecraft, back, worldFiles, route, choice, password),
                                             Text.literal("Use this world's resource packs?"),
                                             Text.literal("These packs apply only while you are connected to this world."),
                                             Text.literal("Use packs"), Text.literal("Skip packs")));
@@ -83,15 +118,15 @@ final class JoiningScreen extends PartyScreen {
                                     return;
                                 }
                                 try {
-                                    steam.loop().execute(() -> {
+                                    link.loop().execute(() -> {
                                         if (cancelled) {
                                             stream.close();
                                             minecraft.execute(() -> worldFiles.release(packs));
                                             return;
                                         }
                                         try {
-                                            MinecraftPeers.connect(steam.loop(), stream, minecraft, back, text -> status = text,
-                                                    connected -> minecraft.execute(() -> ready(connected, packs)), reason -> {
+                                            MinecraftPeers.connect(link.loop(), stream, minecraft, back, text -> status = text,
+                                                    connected -> minecraft.execute(() -> ready(connected, packs, link)), reason -> {
                                                         minecraft.execute(() -> worldFiles.release(packs));
                                                         fail(reason);
                                                     });
@@ -110,7 +145,7 @@ final class JoiningScreen extends PartyScreen {
                     }, this::fail, reason -> minecraft.execute(() -> {
                         if (!showPrompt()) return;
                         minecraft.setScreen(new WorldPasswordScreen(back, reason, entered ->
-                                connect(minecraft, back, worldFiles, steam, peer, acceptPacks, entered)));
+                                connect(minecraft, back, worldFiles, route, acceptPacks, entered)));
                     }));
                 });
             } catch (IOException error) {
@@ -125,15 +160,19 @@ final class JoiningScreen extends PartyScreen {
     private boolean showPrompt() {
         if (cancelled || client.currentScreen != this) return false;
         cancelled = true;
+        GuestReconnect.cancel(recovery);
         return true;
     }
 
-    private void ready(ClientConnection connected, WorldSharing.Extracted packs) {
+    private void ready(ClientConnection connected, WorldSharing.Extracted packs, Link route) {
         if (cancelled || client.currentScreen != this) {
             worldFiles.release(packs);
             connected.disconnect(Text.literal("Join cancelled."));
         } else {
             connection = connected;
+            if (connected instanceof GuestConnection guest && route.steam() != null) {
+                GuestReconnect.stage(guest, back, worldFiles, route.steam(), route.steamId());
+            }
             worldFiles.stage(connected, packs);
         }
     }
@@ -141,6 +180,7 @@ final class JoiningScreen extends PartyScreen {
     private void review(Compatibility.Result result, String minecraft) {
         if (cancelled || client.currentScreen != this) return;
         cancelled = true;
+        GuestReconnect.cancel(recovery);
         var screen = new ModSyncScreen(back, result, minecraft);
         client.setScreen(screen);
         screen.verifyInstalled();
@@ -149,9 +189,12 @@ final class JoiningScreen extends PartyScreen {
     private void fail(String reason) {
         client.execute(() -> {
             if (cancelled || client.currentScreen != this) return;
-            cancelled = true;
-            cancelJoin.run();
-            client.setScreen(new DisconnectedScreen(back, Text.literal("Could not join"), Text.literal(reason)));
+            cancelAttempt();
+            if (recovery != null) {
+                GuestReconnect.failed(client, recovery, reason, ReconnectPolicy.temporaryFailure(reason));
+            } else {
+                client.setScreen(new DisconnectedScreen(back, Text.literal("Could not join"), Text.literal(reason)));
+            }
         });
     }
 
@@ -164,6 +207,10 @@ final class JoiningScreen extends PartyScreen {
 
     @Override
     public void tick() {
+        if (recovery != null && recovery.expired()) {
+            fail("EnderLink stopped trying to reconnect after 45 seconds.");
+            return;
+        }
         if (connection != null) {
             if (connection.isOpen()) connection.tick();
             else connection.handleDisconnection();
@@ -174,14 +221,26 @@ final class JoiningScreen extends PartyScreen {
 
     @Override
     public void close() {
+        GuestReconnect.cancel(recovery);
+        cancelAttempt();
+        client.setScreen(back);
+    }
+
+    void cancelAttempt() {
         cancelled = true;
         cancelJoin.run();
         if (connection != null) {
+            if (connection instanceof GuestConnection guest) {
+                guest.suppressReconnect();
+                GuestReconnect.discard(guest);
+            }
             worldFiles.discard(connection);
             connection.disconnect(Text.literal("Join cancelled."));
         }
-        client.setScreen(back);
     }
+
+    boolean retryableDrop() { return connection instanceof GuestConnection guest && guest.droppedUnexpectedly(); }
+    boolean loginOpen() { return connection != null && connection.isOpen(); }
 
     @Override
     protected void renderContents(DrawContext context, int mouseX, int mouseY, float delta) {

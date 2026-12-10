@@ -22,6 +22,7 @@ import java.util.Iterator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletableFuture;
@@ -31,11 +32,15 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.BiConsumer;
+import java.util.function.Function;
 
 public final class SteamService implements AutoCloseable {
-    public record Friend(long id, String name, boolean online, boolean hosting, boolean membersWorld) {
+    public record Friend(long id, String name, boolean online, boolean hosting, boolean membersWorld, String epicRoute) {
         public Friend(long id, String name, boolean online, boolean hosting) {
             this(id, name, online, hosting, false);
+        }
+        public Friend(long id, String name, boolean online, boolean hosting, boolean membersWorld) {
+            this(id, name, online, hosting, membersWorld, "");
         }
     }
     public enum NoticeKind { INVITE, REQUEST, DECLINED, UNAVAILABLE }
@@ -77,17 +82,21 @@ public final class SteamService implements AutoCloseable {
     private final Consumer<Notice> noticeReceiver;
     private final Consumer<DirectMessage> chatReceiver;
     private final Consumer<GroupPacket> groupReceiver;
+    private volatile Consumer<PartySignal> partyReceiver = ignored -> {};
     private final BiConsumer<Long, NoticeKind> worldActionReceiver;
     private final List<Admission> admissions = new ArrayList<>();
     private final LinkedHashMap<Long, Long> inviteGrants = new LinkedHashMap<>();
+    private final LinkedHashMap<Long, Long> reconnectGrants = new LinkedHashMap<>();
     private final LinkedHashMap<Long, Long> incomingRequests = new LinkedHashMap<>();
     private final HashSet<Long> pendingMemberInvites = new HashSet<>();
     private final ConcurrentHashMap<Long, Long> outgoingRequests = new ConcurrentHashMap<>();
     private volatile Status status = new Status(false, true, "Connecting to Steam in the background…");
     private volatile List<Friend> friends = List.of();
+    private volatile Map<Long, PeerTransport.Metrics> metrics = Map.of();
     private volatile boolean hosting;
     private volatile JoinProtection protection = JoinProtection.defaults();
     private PeerTransport<Long> transport;
+    private SteamTransport transfers;
     private SteamSocial social;
     private SteamNative api;
     private Pointer userInterface;
@@ -112,10 +121,38 @@ public final class SteamService implements AutoCloseable {
     public Status status() { return status; }
     public boolean hosting() { return hosting; }
     public List<Friend> friends() { return friends; }
+    public Map<Long, PeerTransport.Metrics> connectionMetrics() { return metrics; }
     public EventLoop loop() { return loop; }
     public long localPeer() { return localPeer; }
     public String localName() { return localName; }
     public boolean localOnline() { return localOnline; }
+
+    /** A Steam relay measurement, or null while Steam is still measuring. */
+    public CompletableFuture<String> localPingLocation() {
+        return relayMeasurement(SteamTransport::localPingLocation, null);
+    }
+
+    /** Estimated Steam-relay round trip in milliseconds, or -1 if no estimate is available. */
+    public CompletableFuture<Integer> estimatePing(String first, String second) {
+        return relayMeasurement(steam -> steam.estimatePing(first, second), -1);
+    }
+
+    private <T> CompletableFuture<T> relayMeasurement(Function<SteamTransport, T> sample, T unavailable) {
+        var result = new CompletableFuture<T>();
+        try {
+            loop.execute(() -> {
+                try {
+                    result.complete(transport instanceof SteamTransport steam ? sample.apply(steam) : unavailable);
+                } catch (RuntimeException | LinkageError error) {
+                    LOGGER.debug("Steam relay measurements are unavailable.", error);
+                    result.complete(unavailable);
+                }
+            });
+        } catch (RejectedExecutionException stopped) {
+            result.complete(unavailable);
+        }
+        return result;
+    }
 
     public CompletableFuture<Avatar> avatar(long peer) {
         var result = new CompletableFuture<Avatar>();
@@ -236,6 +273,7 @@ public final class SteamService implements AutoCloseable {
                 transport.listen(stream -> admissions.add(new Admission(stream, true, null, accept, ignored -> {}, ignored -> {})));
                 protection = settings;
                 inviteGrants.clear();
+                reconnectGrants.clear();
                 incomingRequests.clear();
                 pendingMemberInvites.clear();
                 if (settings.membersOnly()) pendingMemberInvites.addAll(settings.whitelist());
@@ -253,6 +291,7 @@ public final class SteamService implements AutoCloseable {
             hosting = false;
             pendingMemberInvites.clear();
             inviteGrants.clear();
+            reconnectGrants.clear();
             incomingRequests.clear();
             admissions.removeIf(admission -> {
                 if (!admission.inbound) return false;
@@ -260,7 +299,16 @@ public final class SteamService implements AutoCloseable {
                 return true;
             });
             if (transport != null) transport.stopListening();
-            if (social != null) social.publish(false);
+            if (social != null) {
+                social.publish(false);
+                social.publishEpicRoute("");
+            }
+        });
+    }
+
+    public void publishEpicRoute(String epicId) {
+        if (!loop.isShuttingDown()) loop.execute(() -> {
+            if (social != null) social.publishEpicRoute(epicId);
         });
     }
 
@@ -296,12 +344,78 @@ public final class SteamService implements AutoCloseable {
         loop.execute(() -> sendInvite(friend, result));
     }
 
+    public void allowReconnect(long peer) {
+        if (peer == 0 || loop.isShuttingDown()) return;
+        loop.execute(() -> {
+            if (!hosting || social == null || !protection.eligible(peer, social.isFriend(peer))) return;
+            long now = System.nanoTime();
+            reconnectGrants.values().removeIf(expiry -> !hasTime(expiry, now));
+            if (reconnectGrants.size() >= MAX_INVITES) reconnectGrants.pollFirstEntry();
+            reconnectGrants.put(peer, now + TimeUnit.SECONDS.toNanos(45));
+        });
+    }
+
     public void sendChat(DirectMessage message, Runnable sent, Consumer<String> failed) {
         sendChat(message.peer(), social -> social.send(message), sent, failed);
     }
 
     public void sendGroup(GroupPacket packet, Runnable sent, Consumer<String> failed) {
         sendChat(packet.peer(), social -> social.send(packet), sent, failed);
+    }
+
+    public void receivePartySignals(Consumer<PartySignal> receiver) { partyReceiver = receiver; }
+
+    public void listenForTransfer(long expectedPeer, Consumer<PeerTransport.Stream<Long>> connected,
+                                  Runnable listening, Consumer<String> failed) {
+        loop.execute(() -> {
+            try {
+                transferTransport().listen(stream -> {
+                    if (stream.remotePeer() == expectedPeer) connected.accept(stream);
+                    else stream.close();
+                });
+                listening.run();
+            } catch (IOException | RuntimeException | LinkageError error) {
+                failed.accept("Steam couldn't open the handoff connection.");
+            }
+        });
+    }
+
+    public void connectTransfer(long peer, Consumer<PeerTransport.Stream<Long>> connected, Consumer<String> failed) {
+        loop.execute(() -> {
+            try {
+                transferTransport().connect(peer, connected, failed);
+            } catch (RuntimeException | LinkageError error) {
+                failed.accept("Steam couldn't connect to the receiving player.");
+            }
+        });
+    }
+
+    public void stopTransferListener() {
+        if (!loop.isShuttingDown()) loop.execute(() -> { if (transfers != null) transfers.stopListening(); });
+    }
+
+    private SteamTransport transferTransport() {
+        if (transport == null) throw new IllegalStateException("Steam isn't ready.");
+        if (transfers == null) {
+            transfers = new SteamTransport(api, api.accessor("SteamNetworkingUtils_SteamAPI_v004"), 734);
+        }
+        return transfers;
+    }
+
+    public void sendPartySignal(PartySignal signal, Consumer<String> failed) {
+        try {
+            loop.execute(() -> {
+                try {
+                    if (social == null) failed.accept(status.message());
+                    else social.send(signal);
+                } catch (IOException | RuntimeException | LinkageError error) {
+                    LOGGER.debug("Steam couldn't send an EnderLink session message", error);
+                    failed.accept("Steam couldn't send the session message. Check that your friend is online.");
+                }
+            });
+        } catch (RejectedExecutionException closed) {
+            failed.accept("Steam is closed.");
+        }
     }
 
     @FunctionalInterface
@@ -443,8 +557,10 @@ public final class SteamService implements AutoCloseable {
         try {
             SteamAPI.runCallbacks();
             transport.poll();
+            if (transfers != null) transfers.poll();
             social.poll(this::receive);
             social.pollChat(chatReceiver, groupReceiver);
+            social.pollParty(partyReceiver);
             long now = System.nanoTime();
             if (now - nextSocialUpdate >= 0) {
                 if (!SteamAPI.isSteamRunning(true) || !api.truth("ISteamUser_BLoggedOn", userInterface)) {
@@ -452,6 +568,7 @@ public final class SteamService implements AutoCloseable {
                     return;
                 }
                 friends = social.list();
+                metrics = transport.connectionMetrics();
                 if (!pendingMemberInvites.isEmpty()) {
                     for (Friend friend : friends) {
                         if (friend.online() && pendingMemberInvites.remove(friend.id())) {
@@ -480,14 +597,20 @@ public final class SteamService implements AutoCloseable {
         localName = "";
         localOnline = false;
         inviteGrants.clear();
+        reconnectGrants.clear();
         incomingRequests.clear();
         outgoingRequests.clear();
         friends = List.of();
+        metrics = Map.of();
         for (Admission admission : admissions) {
             admission.close();
             if (!admission.inbound) admission.failed.accept("Steam disconnected. Sign in and try joining again.");
         }
         admissions.clear();
+        if (transfers != null) {
+            transfers.close();
+            transfers = null;
+        }
         if (transport != null) {
             transport.close();
             transport = null;
@@ -651,7 +774,7 @@ public final class SteamService implements AutoCloseable {
             if (hello == null) return BAD_REQUEST;
             long peer = stream.remotePeer();
             boolean friend = social.isFriend(peer);
-            boolean invited = hasTime(inviteGrants.get(peer), now);
+            boolean invited = hasTime(inviteGrants.get(peer), now) || hasTime(reconnectGrants.get(peer), now);
             if (protection.permits(peer, friend, invited)) return ACCEPTED;
             if (!friend) return FRIEND_REQUIRED;
             if (protection.membersOnly()) return MEMBERSHIP_REQUIRED;

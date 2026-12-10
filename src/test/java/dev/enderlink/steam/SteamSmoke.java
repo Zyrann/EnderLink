@@ -21,6 +21,11 @@ public final class SteamSmoke {
         var library = new SteamLibraries().open();
         var api = new SteamNative(library);
         api.verifySymbols();
+        api.function(SOCKETS + "GetConnectionRealTimeStatus");
+        api.function(UTILS + "GetLocalPingLocation");
+        api.function(UTILS + "ConvertPingLocationToString");
+        api.function(UTILS + "ParsePingLocationString");
+        api.function(UTILS + "EstimatePingTimeBetweenTwoLocations");
         SteamAPI.releaseCurrentThreadMemory();
         System.out.println("Steam JNI loaded and required flat API symbols resolved on "
                 + System.getProperty("os.name") + " " + System.getProperty("os.arch") + ".");
@@ -113,7 +118,11 @@ public final class SteamSmoke {
         if (!api.truth(SOCKETS + "CreateSocketPair", sockets, source, target, (byte) 0, null, null)) {
             throw new IllegalStateException("Steam couldn't create a local socket pair.");
         }
-        try {
+        try (var realTime = new Memory(SteamMetrics.REALTIME_STATUS_BYTES)) {
+            if (api.number(SOCKETS + "GetConnectionRealTimeStatus", sockets, source.getValue(), realTime, 0, null) != OK
+                    || realTime.getInt(0) != 3) {
+                throw new IllegalStateException("Steam couldn't report current measurements for the local socket pair.");
+            }
             byte[] expected = {'E', 'L', 1};
             if (api.number(SOCKETS + "SendMessageToConnection", sockets, source.getValue(), expected,
                     expected.length, RELIABLE_NO_NAGLE, null) != OK) {

@@ -64,7 +64,12 @@ public final class PeerChannel extends AbstractChannel {
             }
             byte[] bytes = new byte[Math.min(buffer.readableBytes(), PeerTransport.MAX_CHUNK_BYTES)];
             buffer.getBytes(buffer.readerIndex(), bytes);
-            if (!stream.send(bytes)) return;
+            try {
+                if (!stream.send(bytes)) return;
+            } catch (PeerTransport.ConnectionLost error) {
+                pipeline().fireExceptionCaught(error);
+                throw error;
+            }
             outbound.removeBytes(bytes.length);
         }
     }
@@ -73,14 +78,15 @@ public final class PeerChannel extends AbstractChannel {
     protected Object filterOutboundMessage(Object message) throws IOException {
         if (!(message instanceof ByteBuf bytes)) throw new IOException("EnderLink expected encoded Minecraft bytes.");
         if (unsafe().outboundBuffer().totalPendingWriteBytes() + bytes.readableBytes() > MAX_PENDING_BYTES) {
-            throw new IOException("The Steam connection couldn't keep up with Minecraft traffic.");
+            throw new IOException("The peer connection couldn't keep up with Minecraft traffic.");
         }
         return bytes;
     }
 
     @Override protected void doBeginRead() { readPending = true; }
     @Override protected void doRegister() {
-        polling = eventLoop().scheduleWithFixedDelay(this::poll, 0, 5, TimeUnit.MILLISECONDS);
+        stream.markGameplay();
+        polling = eventLoop().scheduleWithFixedDelay(this::poll, 0, 2, TimeUnit.MILLISECONDS);
     }
     @Override protected void doClose() {
         open = false;

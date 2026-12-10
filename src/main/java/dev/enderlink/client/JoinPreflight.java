@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /** Versioned frames exchanged over an admitted peer stream before handing it to Netty. */
 final class JoinPreflight {
@@ -30,7 +31,12 @@ final class JoinPreflight {
 
     static void run(EventLoop loop, PeerTransport.Stream<?> stream, Offer local, boolean host,
                     Consumer<Offer> finished, Consumer<String> failed) {
-        var exchange = new Exchange(loop, stream, local, host, finished, failed);
+        run(loop, stream, local, host, finished, failed, ignored -> false);
+    }
+
+    static void run(EventLoop loop, PeerTransport.Stream<?> stream, Offer local, boolean host,
+                    Consumer<Offer> finished, Consumer<String> failed, Predicate<byte[]> routeProof) {
+        var exchange = new Exchange(loop, stream, local, host, finished, failed, routeProof);
         exchange.poll();
     }
 
@@ -81,6 +87,7 @@ final class JoinPreflight {
         private final boolean host;
         private final Consumer<Offer> finished;
         private final Consumer<String> failed;
+        private final Predicate<byte[]> routeProof;
         private final long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(3);
         private long lastProgress = System.nanoTime();
         private byte[] incoming;
@@ -91,15 +98,17 @@ final class JoinPreflight {
         private boolean rejecting;
         private boolean awaitingPackChoice;
         private boolean awaitingRejectionRead;
+        private boolean proofSeen;
 
         Exchange(EventLoop loop, PeerTransport.Stream<?> stream, Offer local, boolean host,
-                 Consumer<Offer> finished, Consumer<String> failed) {
+                 Consumer<Offer> finished, Consumer<String> failed, Predicate<byte[]> routeProof) {
             this.loop = loop;
             this.stream = stream;
             this.local = local;
             this.host = host;
             this.finished = finished;
             this.failed = failed;
+            this.routeProof = routeProof;
         }
 
         void poll() {
@@ -188,6 +197,10 @@ final class JoinPreflight {
                 }
                 if (chunk == null) return false;
                 lastProgress = System.nanoTime();
+                if (host && !proofSeen && incoming == null && routeProof.test(chunk)) {
+                    proofSeen = true;
+                    continue;
+                }
                 int offset = 0;
                 if (incoming == null) {
                     if (chunk.length < 4) throw new IOException("Use the same EnderLink release as the host.");

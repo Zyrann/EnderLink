@@ -82,6 +82,21 @@ class JoinPreflightTest {
     }
 
     @Test
+    void consumesTheRouteProofBeforeReadingTheCompatibilityFrame() throws Exception {
+        var guest = new JoinPreflight.Offer(manifest, false, WorldSharing.NO_PACKS);
+        var host = new JoinPreflight.Offer(manifest, false, WorldSharing.NO_PACKS);
+        byte[] proof = {1, 2, 3, 4};
+        var handled = new java.util.concurrent.atomic.AtomicInteger();
+        var outcome = exchange(host, guest, proof, packet -> {
+            if (!java.util.Arrays.equals(proof, packet)) return false;
+            handled.incrementAndGet();
+            return true;
+        });
+        assertTrue(outcome.admitted);
+        assertEquals(1, handled.get());
+    }
+
+    @Test
     void explainsAHostThatClosesBeforeSendingCompatibilityDetails() throws Exception {
         var guest = new JoinPreflight.Offer(manifest, false, WorldSharing.NO_PACKS);
         var stream = new Stream() {
@@ -103,6 +118,11 @@ class JoinPreflightTest {
     }
 
     private static Outcome exchange(JoinPreflight.Offer host, JoinPreflight.Offer guest) throws Exception {
+        return exchange(host, guest, null, ignored -> false);
+    }
+
+    private static Outcome exchange(JoinPreflight.Offer host, JoinPreflight.Offer guest, byte[] proof,
+                                    java.util.function.Predicate<byte[]> receiveProof) throws Exception {
         var hostStream = new Stream();
         var guestStream = new Stream();
         hostStream.peer = guestStream;
@@ -112,8 +132,9 @@ class JoinPreflightTest {
         var guestFinished = new CompletableFuture<JoinPreflight.Offer>();
         try {
             loop.execute(() -> {
+                if (proof != null) hostStream.messages.add(proof);
                 JoinPreflight.run(loop, hostStream, host, true, hostFinished::complete,
-                        reason -> hostFinished.completeExceptionally(new AssertionError(reason)));
+                        reason -> hostFinished.completeExceptionally(new AssertionError(reason)), receiveProof);
                 JoinPreflight.run(loop, guestStream, guest, false, guestFinished::complete,
                         reason -> guestFinished.completeExceptionally(new AssertionError(reason)));
             });

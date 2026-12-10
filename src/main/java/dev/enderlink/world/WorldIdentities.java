@@ -1,7 +1,7 @@
 package dev.enderlink.world;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
+import dev.enderlink.transport.PeerIdentity;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -17,20 +17,20 @@ public final class WorldIdentities {
     private static final Pattern PLAYER_NAME = Pattern.compile("[A-Za-z0-9_]{3,16}");
 
     private final Path file;
-    private final Map<Long, Identity> identities;
+    private final Map<PeerIdentity, Identity> identities;
 
-    private WorldIdentities(Path file, Map<Long, Identity> identities) {
+    private WorldIdentities(Path file, Map<PeerIdentity, Identity> identities) {
         this.file = file;
         this.identities = identities;
     }
 
-    public record Identity(long steamId, UUID uuid, String name) {
-        public UUID internalId() { return steamUuid(steamId); }
+    public record Identity(PeerIdentity peer, UUID uuid, String name) {
+        public UUID internalId() { return peer.uuid(); }
     }
 
     public static WorldIdentities open(Path world) throws IOException {
         Path file = world.resolve("enderlink").resolve("identities.tsv");
-        var identities = new LinkedHashMap<Long, Identity>();
+        var identities = new LinkedHashMap<PeerIdentity, Identity>();
         try (var reader = Files.newBufferedReader(file)) {
             if (!FORMAT_HEADER.equals(reader.readLine())) {
                 throw new IOException("Invalid EnderLink identity store header in " + file);
@@ -40,11 +40,11 @@ public final class WorldIdentities {
                 lineNumber++;
                 try {
                     Identity identity = parseIdentity(line);
-                    if (identities.containsKey(identity.steamId())) {
-                        throw new IllegalArgumentException("Duplicate Steam player identity.");
+                    if (identities.containsKey(identity.peer())) {
+                        throw new IllegalArgumentException("Duplicate player identity.");
                     }
                     requireAvailable(identities, identity);
-                    identities.put(identity.steamId(), identity);
+                    identities.put(identity.peer(), identity);
                 } catch (IllegalArgumentException e) {
                     throw new IOException("Invalid EnderLink identity at " + file + " line " + lineNumber
                             + ": " + e.getMessage(), e);
@@ -57,8 +57,7 @@ public final class WorldIdentities {
     }
 
     public static UUID steamUuid(long steamId) {
-        return UUID.nameUUIDFromBytes(("EnderLink:Steam:" + Long.toUnsignedString(steamId))
-                .getBytes(StandardCharsets.UTF_8));
+        return PeerIdentity.steam(steamId).uuid();
     }
 
     public static boolean isValidName(String name) {
@@ -66,22 +65,28 @@ public final class WorldIdentities {
     }
 
     public synchronized Identity find(long steamId) {
-        return identities.get(steamId);
+        return steamId == 0 ? null : find(PeerIdentity.steam(steamId));
     }
 
     public synchronized Identity claim(long steamId, String desiredName, UUID existingHostUuid) throws IOException {
-        Identity current = identities.get(steamId);
+        return claim(PeerIdentity.steam(steamId), desiredName, existingHostUuid);
+    }
+
+    public synchronized Identity find(PeerIdentity peer) { return identities.get(peer); }
+
+    public synchronized Identity claim(PeerIdentity peer, String desiredName, UUID existingHostUuid) throws IOException {
+        Identity current = identities.get(peer);
         if (current != null) {
             return current;
         }
-        UUID uuid = existingHostUuid == null ? steamUuid(steamId) : existingHostUuid;
-        return save(new Identity(steamId, uuid, desiredName));
+        UUID uuid = existingHostUuid == null ? peer.uuid() : existingHostUuid;
+        return save(new Identity(peer, uuid, desiredName));
     }
 
     private Identity save(Identity identity) throws IOException {
         requireAvailable(identities, identity);
         var updated = new LinkedHashMap<>(identities);
-        updated.put(identity.steamId(), identity);
+        updated.put(identity.peer(), identity);
         Path directory = Files.createDirectories(file.getParent());
         Path temporary = Files.createTempFile(directory, "identities-", ".tmp");
         try {
@@ -89,7 +94,7 @@ public final class WorldIdentities {
                 writer.write(FORMAT_HEADER);
                 writer.newLine();
                 for (Identity entry : updated.values()) {
-                    writer.write(Long.toUnsignedString(entry.steamId()));
+                    writer.write(entry.peer().saveKey());
                     writer.write('\t');
                     writer.write(entry.uuid().toString());
                     writer.write('\t');
@@ -106,32 +111,29 @@ public final class WorldIdentities {
             }
             throw e;
         }
-        identities.put(identity.steamId(), identity);
+        identities.put(identity.peer(), identity);
         return identity;
     }
 
     private static Identity parseIdentity(String line) {
         String[] fields = line.split("\t", -1);
         if (fields.length != 3) {
-            throw new IllegalArgumentException("Expected a Steam ID, UUID, and Minecraft name.");
+            throw new IllegalArgumentException("Expected a networking account, UUID, and Minecraft name.");
         }
-        long steamId = Long.parseUnsignedLong(fields[0]);
+        PeerIdentity peer = PeerIdentity.fromSaveKey(fields[0]);
         UUID uuid = UUID.fromString(fields[1]);
-        if (!Long.toUnsignedString(steamId).equals(fields[0]) || !uuid.toString().equalsIgnoreCase(fields[1])) {
-            throw new IllegalArgumentException("Invalid Steam ID or UUID format.");
+        if (!peer.saveKey().equals(fields[0]) || !uuid.toString().equalsIgnoreCase(fields[1])) {
+            throw new IllegalArgumentException("Invalid player account or UUID format.");
         }
-        return new Identity(steamId, uuid, fields[2]);
+        return new Identity(peer, uuid, fields[2]);
     }
 
-    private static void requireAvailable(Map<Long, Identity> identities, Identity identity) {
-        if (identity.steamId() == 0) {
-            throw new IllegalArgumentException("Missing Steam player identity.");
-        }
+    private static void requireAvailable(Map<PeerIdentity, Identity> identities, Identity identity) {
         if (!isValidName(identity.name())) {
             throw new IllegalArgumentException("Minecraft names must be 3–16 characters using letters, numbers, or underscores.");
         }
         for (Identity existing : identities.values()) {
-            if (existing.steamId() == identity.steamId()) {
+            if (existing.peer().equals(identity.peer())) {
                 continue;
             }
             if (existing.name().equalsIgnoreCase(identity.name())) {

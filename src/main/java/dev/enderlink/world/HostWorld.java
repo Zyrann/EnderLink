@@ -1,6 +1,7 @@
 package dev.enderlink.world;
 
 import com.mojang.authlib.GameProfile;
+import dev.enderlink.transport.PeerIdentity;
 import net.minecraft.network.packet.s2c.play.PlayerListS2CPacket;
 import net.minecraft.network.packet.s2c.play.PlayerRemoveS2CPacket;
 import net.minecraft.server.MinecraftServer;
@@ -27,20 +28,28 @@ public final class HostWorld {
     private static final String MARKER = "host-steam-id";
     private static final ConcurrentHashMap<MinecraftServer, HostWorld> WORLDS = new ConcurrentHashMap<>();
     private static final Set<MinecraftServer> FAILED = ConcurrentHashMap.newKeySet();
-    private final long hostSteamId;
+    private final PeerIdentity owner;
+    private final UUID launcherId;
     private final WorldIdentities identities;
     private final AuditLog audit;
     private final VoteRules votes = new VoteRules();
-    private final ConcurrentHashMap<UUID, Long> players = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, PeerIdentity> players = new ConcurrentHashMap<>();
     private final Set<String> reservedNames;
 
-    private HostWorld(Path world, long hostSteamId, Set<String> reservedNames) throws IOException {
-        this.hostSteamId = hostSteamId;
+    private HostWorld(Path world, PeerIdentity owner, Set<String> reservedNames) throws IOException {
+        this.owner = owner;
         this.reservedNames = reservedNames;
         identities = WorldIdentities.open(world);
+        Path launcher = world.resolve("enderlink/host-launcher-id");
+        if (Files.exists(launcher, LinkOption.NOFOLLOW_LINKS)) {
+            if (!Files.isRegularFile(launcher, LinkOption.NOFOLLOW_LINKS) || Files.size(launcher) > 40) {
+                throw new IOException("Invalid transferred world's host launcher ID.");
+            }
+            launcherId = UUID.fromString(Files.readString(launcher).strip());
+        } else launcherId = null;
         audit = new AuditLog(world);
-        var host = identities.find(hostSteamId);
-        if (host != null) players.put(host.uuid(), hostSteamId);
+        var host = identities.find(owner);
+        if (host != null) players.put(host.uuid(), owner);
     }
 
     public static HostWorld get(MinecraftServer server) { return WORLDS.get(server); }
@@ -52,12 +61,12 @@ public final class HostWorld {
         Path marker = marker(world);
         if (!Files.exists(marker, LinkOption.NOFOLLOW_LINKS)) return;
         try {
-            if (!Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS) || Files.size(marker) > 30) {
+            if (!Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS) || Files.size(marker) > 40) {
                 throw new IOException("Invalid EnderLink world owner file.");
             }
-            long host = Long.parseUnsignedLong(Files.readString(marker).strip());
+            var host = PeerIdentity.fromSaveKey(Files.readString(marker).strip());
             var loaded = new HostWorld(world, host, reserved(server));
-            if (host == 0 || loaded.identities.find(host) == null) throw new IOException("The world's host identity is missing.");
+            if (loaded.identities.find(host) == null) throw new IOException("The world's host identity is missing.");
             WORLDS.put(server, loaded);
         } catch (IOException | RuntimeException error) {
             FAILED.add(server);
@@ -71,27 +80,35 @@ public final class HostWorld {
     }
 
     public static HostWorld enable(IntegratedServer server, long steamId) throws IOException {
+        return enable(server, steamId == 0 ? Set.of() : Set.of(PeerIdentity.steam(steamId)), PeerIdentity.Backend.STEAM);
+    }
+
+    public static HostWorld enable(IntegratedServer server, Set<PeerIdentity> accounts,
+                                   PeerIdentity.Backend preferred) throws IOException {
         if (FAILED.contains(server)) {
             throw new IOException("EnderLink couldn't read this world's identity or audit data. See latest.log.");
         }
-        if (steamId == 0) throw new IOException("Sign in to Steam before sharing this world.");
         var old = get(server);
         if (old != null) {
-            if (old.hostSteamId != steamId) throw new IOException("Sign in to the Steam account that owns this world's EnderLink identity.");
+            if (!accounts.contains(old.owner)) {
+                throw new IOException("Sign in using the networking account that owns this world's EnderLink identity.");
+            }
             return old;
         }
+        var account = accounts.stream().filter(peer -> peer.backend() == preferred).findFirst()
+                .orElseThrow(() -> new IOException("Connect to the selected service before sharing this world."));
         var profile = server.getHostProfile();
         var host = profile == null ? null : server.getPlayerManager().getPlayer(profile.getId());
         if (host == null || server.isRemote() || server.getPlayerManager().getCurrentPlayerCount() != 1) {
             throw new IOException("Close LAN sharing and reopen the world in singleplayer before using EnderLink.");
         }
         Path world = server.getSavePath(WorldSavePath.ROOT);
-        var state = new HostWorld(world, steamId, reserved(server));
-        var identity = state.identities.claim(steamId, profile.getName(), profile.getId());
+        var state = new HostWorld(world, account, reserved(server));
+        var identity = state.identities.claim(account, profile.getName(), profile.getId());
         if (!identity.uuid().equals(profile.getId())) throw new IOException("This world's host identity belongs to a different player profile.");
         Files.createDirectories(marker(world).getParent());
-        Files.writeString(marker(world), Long.toUnsignedString(steamId) + "\n", StandardOpenOption.CREATE_NEW);
-        state.players.put(identity.uuid(), steamId);
+        Files.writeString(marker(world), account.saveKey() + "\n", StandardOpenOption.CREATE_NEW);
+        state.players.put(identity.uuid(), account);
         WORLDS.put(server, state);
         if (!profile.getName().equals(identity.name())) state.applyProfile(host, identity.name());
         server.getPlayerManager().sendCommandTree(host);
@@ -105,20 +122,20 @@ public final class HostWorld {
 
     private static Path marker(Path world) { return world.resolve("enderlink/").resolve(MARKER); }
 
-    public GameProfile guestProfile(long steamId, GameProfile source) throws IOException {
-        var known = identities.find(steamId);
+    public GameProfile guestProfile(PeerIdentity peer, GameProfile source) throws IOException {
+        var known = identities.find(peer);
         if (known == null && reservedNames.contains(source.getName().toLowerCase(java.util.Locale.ROOT))) {
             throw new IllegalArgumentException("That name is reserved by a Minecraft operator. Choose a different name.");
         }
-        if (steamId == hostSteamId) throw new IllegalArgumentException("The host's Steam account is already assigned to this world.");
-        var identity = identities.claim(steamId, source.getName(), null);
-        players.put(identity.uuid(), steamId);
+        if (peer.equals(owner)) throw new IllegalArgumentException("The host's account is already assigned to this world.");
+        var identity = identities.claim(peer, source.getName(), null);
+        players.put(identity.uuid(), peer);
         return profile(identity, source);
     }
 
     public GameProfile hostProfile(GameProfile source) throws IOException {
-        var host = identities.find(hostSteamId);
-        if (host == null || !source.getId().equals(host.uuid())) {
+        var host = identities.find(owner);
+        if (host == null || !source.getId().equals(launcherId == null ? host.uuid() : launcherId)) {
             throw new IOException("Open this world with its original host launcher profile to preserve player data.");
         }
         return profile(host, source);
@@ -135,7 +152,7 @@ public final class HostWorld {
         var profile = new GameProfile(player.getUuid(), name);
         profile.getProperties().putAll(player.getGameProfile().getProperties());
         ((MutablePlayerProfile) player).enderlink$setProfile(profile);
-        if (players.get(player.getUuid()) == hostSteamId) server.setHostProfile(profile);
+        if (owner.equals(players.get(player.getUuid()))) server.setHostProfile(profile);
         var manager = server.getPlayerManager();
         manager.sendToAll(new PlayerRemoveS2CPacket(List.of(player.getUuid())));
         manager.sendToAll(PlayerListS2CPacket.entryFromPlayer(List.of(player)));
@@ -143,7 +160,10 @@ public final class HostWorld {
     }
 
     public boolean knows(ServerPlayerEntity player) { return players.containsKey(player.getUuid()); }
-    public long steamId(UUID player) { return players.getOrDefault(player, 0L); }
+    public long steamId(UUID player) {
+        var peer = players.get(player);
+        return peer == null ? 0 : peer.steamId();
+    }
     public boolean hasGrant(UUID player) { return votes.hasGrant(player); }
     public VoteRules votes() { return votes; }
     public AuditLog audit() { return audit; }

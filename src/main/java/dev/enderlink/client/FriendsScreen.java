@@ -67,6 +67,10 @@ final class FriendsScreen extends PartyScreen {
 
         icon(PartyUi.Icon.BACK, "Back", left + 10, top + 10, false, this::close);
         groups = button("Make Group", right - 76, top + 10, 76, true, this::makeGroup);
+        button("Join code", right - 65, top + 37, 65, false,
+                () -> client.setScreen(new JoinCodeScreen(this, link)));
+        if (!link.steam().status().ready()) button("Steam", left + 108, top + 37, 50, false,
+                () -> client.setScreen(new SteamSetupScreen(this, link.steam())));
         addDrawableChild(new PartyUi.TabButton("Chat", left + 10, top + 37, 40,
                 tab == Tab.CHAT, () -> switchTab(Tab.CHAT)));
         addDrawableChild(new PartyUi.TabButton("Friends", left + 54, top + 37, 51,

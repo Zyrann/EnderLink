@@ -3,6 +3,7 @@ package dev.enderlink.client;
 import dev.enderlink.transport.PeerChannel;
 import dev.enderlink.transport.GuestConnection;
 import dev.enderlink.transport.PeerConnection;
+import dev.enderlink.transport.PeerIdentity;
 import dev.enderlink.transport.PeerTransport;
 import io.netty.channel.EventLoop;
 import io.netty.handler.timeout.ReadTimeoutHandler;
@@ -27,11 +28,16 @@ final class MinecraftPeers {
     private MinecraftPeers() {}
 
     static void accept(EventLoop loop, PeerTransport.Stream<Long> stream, MinecraftServer server, boolean allowOffline) {
+        accept(loop, stream, PeerIdentity.steam(stream.remotePeer()), server, allowOffline);
+    }
+
+    static void accept(EventLoop loop, PeerTransport.Stream<?> stream, PeerIdentity peer,
+                       MinecraftServer server, boolean allowOffline) {
         if (!server.isRunning()) {
             stream.close();
             return;
         }
-        var connection = new PeerConnection(NetworkSide.SERVERBOUND, stream.remotePeer(), allowOffline);
+        var connection = new PeerConnection(NetworkSide.SERVERBOUND, peer, allowOffline);
         var channel = pipeline(stream, connection);
         channel.config().setAutoRead(false);
         connection.setInitialPacketListener(new ServerHandshakeNetworkHandler(server, connection));
@@ -63,7 +69,7 @@ final class MinecraftPeers {
         loop.register(channel).addListener(future -> {
             if (!future.isSuccess()) {
                 stream.close();
-                failed.accept("Minecraft couldn't start login over the Steam connection.");
+                failed.accept("Minecraft couldn't start login over the peer connection.");
                 return;
             }
             try {
@@ -75,7 +81,7 @@ final class MinecraftPeers {
                 connected.accept(connection);
             } catch (RuntimeException error) {
                 channel.close();
-                failed.accept("Minecraft couldn't start login over the Steam connection.");
+                failed.accept("Minecraft couldn't start login over the peer connection.");
             }
         });
     }

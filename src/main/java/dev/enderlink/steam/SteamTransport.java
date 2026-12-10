@@ -7,6 +7,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -17,7 +18,7 @@ import static dev.enderlink.steam.SteamNative.*;
 
 final class SteamTransport implements PeerTransport<Long> {
     private static final Logger LOGGER = LoggerFactory.getLogger("EnderLink");
-    private static final int VIRTUAL_PORT = 731;
+    private final int virtualPort;
     private static final int CONFIG_BYTES = 16;
     private static final int CONNECTION_LIMIT = 16;
     private static final int SEND_BUFFER_BYTES = 2 * 1024 * 1024;
@@ -28,13 +29,20 @@ final class SteamTransport implements PeerTransport<Long> {
     private final Pointer utils;
     private final Map<Integer, SocketStream> streams = new HashMap<>();
     private final Memory info = new Memory(1024);
+    private final Memory realTimeStatus = new Memory(SteamMetrics.REALTIME_STATUS_BYTES);
+    private boolean diagnosticsAvailable = true;
     private final Notification status = this::onConnectionStatus;
     private Consumer<Stream<Long>> incoming;
     private int listenSocket;
 
     SteamTransport(SteamNative api, Pointer utils) {
+        this(api, utils, 731);
+    }
+
+    SteamTransport(SteamNative api, Pointer utils, int virtualPort) {
         this.api = api;
         this.utils = utils;
+        this.virtualPort = virtualPort;
         sockets = api.accessor("SteamNetworkingSockets_SteamAPI_v012");
     }
 
@@ -51,7 +59,7 @@ final class SteamTransport implements PeerTransport<Long> {
     public void listen(Consumer<Stream<Long>> incoming) throws IOException {
         if (listenSocket != 0) throw new IOException("You already have a world open to friends.");
         try (Memory options = options(true)) {
-            listenSocket = api.number(SOCKETS + "CreateListenSocketP2P", sockets, VIRTUAL_PORT, 3, options);
+            listenSocket = api.number(SOCKETS + "CreateListenSocketP2P", sockets, virtualPort, 3, options);
         }
         if (listenSocket == 0) throw new IOException("Steam couldn't open your world to friends. Try again shortly.");
         this.incoming = incoming;
@@ -78,7 +86,7 @@ final class SteamTransport implements PeerTransport<Long> {
         }
         int handle;
         try (Memory identity = api.identity(peer); Memory options = options(false)) {
-            handle = api.number(SOCKETS + "ConnectP2P", sockets, identity, VIRTUAL_PORT, 2, options);
+            handle = api.number(SOCKETS + "ConnectP2P", sockets, identity, virtualPort, 2, options);
         }
         if (handle == 0) {
             failed.accept("Steam couldn't start the connection. Check that the host is online.");
@@ -124,6 +132,53 @@ final class SteamTransport implements PeerTransport<Long> {
     }
 
     @Override
+    public Map<Long, Metrics> connectionMetrics() {
+        var snapshot = new HashMap<Long, Metrics>();
+        for (var stream : streams.values()) {
+            if (!stream.gameplay) continue;
+            Metrics metrics = stream.currentMetrics();
+            if (metrics != null) snapshot.put(stream.remotePeer, metrics);
+        }
+        return Map.copyOf(snapshot);
+    }
+
+    private Metrics readMetrics(int handle) {
+        if (!diagnosticsAvailable) return null;
+        try {
+            realTimeStatus.clear();
+            int result = api.number(SOCKETS + "GetConnectionRealTimeStatus", sockets, handle, realTimeStatus, 0, null);
+            if (result != OK || realTimeStatus.getInt(0) != 3) return null;
+            return SteamMetrics.read(realTimeStatus, readInfo(handle) ? info : null);
+        } catch (RuntimeException | LinkageError unavailable) {
+            diagnosticsAvailable = false;
+            LOGGER.warn("Steam could not provide EnderLink network measurements.", unavailable);
+            return null;
+        }
+    }
+
+    String localPingLocation() {
+        try (var location = new Memory(SteamMetrics.LOCATION_BYTES);
+             var encoded = new Memory(SteamMetrics.LOCATION_STRING_BYTES)) {
+            float age = api.function(UTILS + "GetLocalPingLocation").invokeFloat(new Object[]{utils, location});
+            if (!Float.isFinite(age) || age < 0) return null;
+            encoded.clear();
+            api.call(UTILS + "ConvertPingLocationToString", utils, location, encoded, (int) encoded.size());
+            String result = encoded.getString(0, StandardCharsets.US_ASCII.name());
+            return SteamMetrics.validLocation(result) ? result : null;
+        }
+    }
+
+    int estimatePing(String first, String second) {
+        if (!SteamMetrics.validLocation(first) || !SteamMetrics.validLocation(second)) return -1;
+        try (var source = new Memory(SteamMetrics.LOCATION_BYTES);
+             var target = new Memory(SteamMetrics.LOCATION_BYTES)) {
+            if (!api.truth(UTILS + "ParsePingLocationString", utils, first, source)
+                    || !api.truth(UTILS + "ParsePingLocationString", utils, second, target)) return -1;
+            return Math.max(-1, api.number(UTILS + "EstimatePingTimeBetweenTwoLocations", utils, source, target));
+        }
+    }
+
+    @Override
     public void poll() {
         // Listener options register sockets callbacks, which this SDK queues separately from SteamAPI.runCallbacks().
         api.call(SOCKETS + "RunCallbacks", sockets);
@@ -162,6 +217,7 @@ final class SteamTransport implements PeerTransport<Long> {
             if (!stream.ready) stream.failed.accept("Steam disconnected. Sign in and try joining again.");
         }
         info.close();
+        realTimeStatus.close();
     }
 
     private final class SocketStream implements Stream<Long> {
@@ -173,6 +229,7 @@ final class SteamTransport implements PeerTransport<Long> {
         private final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
         private final Pointer[] messages = new Pointer[1];
         private boolean ready;
+        private boolean gameplay;
         private boolean closed;
 
         private SocketStream(int handle, long remotePeer, boolean inbound,
@@ -186,7 +243,7 @@ final class SteamTransport implements PeerTransport<Long> {
 
         @Override
         public boolean send(byte[] bytes) throws IOException {
-            if (closed) throw new IOException("The Steam connection has closed.");
+            if (closed) throw new ConnectionLost("The Steam connection has closed.");
             if (bytes.length == 0 || bytes.length > MAX_CHUNK_BYTES) throw new IOException("Invalid EnderLink data size.");
             int result = api.number(SOCKETS + "SendMessageToConnection", sockets, handle,
                     bytes, bytes.length, RELIABLE_NO_NAGLE, null);
@@ -197,7 +254,7 @@ final class SteamTransport implements PeerTransport<Long> {
 
         @Override
         public byte[] receive() throws IOException {
-            if (closed) throw new IOException("The Steam connection has closed.");
+            if (closed) throw new ConnectionLost("The Steam connection has closed.");
             int count = api.number(SOCKETS + "ReceiveMessagesOnConnection", sockets, handle, messages, 1);
             if (count == 1) {
                 Pointer message = messages[0];
@@ -210,18 +267,25 @@ final class SteamTransport implements PeerTransport<Long> {
                 }
             }
             if (count < 0 || !readInfo(handle) || state() >= 4 || state() <= 0) {
-                throw connectionError("The Steam connection has closed.");
+                throw connectionError("The Steam connection has closed.", true);
             }
             return null;
         }
 
         @Override public Long remotePeer() { return remotePeer; }
+        @Override public void markGameplay() { gameplay = true; }
+        @Override public Metrics currentMetrics() { return closed ? null : readMetrics(handle); }
 
         private IOException connectionError(String message) {
-            if (!readInfo(handle) || state() < 4) return new IOException(message);
+            return connectionError(message, false);
+        }
+
+        private IOException connectionError(String message, boolean knownLost) {
+            if (!readInfo(handle) || state() <= 0) return new ConnectionLost(message);
+            if (state() < 4) return knownLost ? new ConnectionLost(message) : new IOException(message);
             int cause = info.getInt(CONNECTION_END_REASON_OFFSET);
             LOGGER.info("Steam connection ended (state {}, reason {}).", state(), cause);
-            return new IOException(cause == 0 ? message : message + " Steam code: " + cause + ".");
+            return new ConnectionLost(cause == 0 ? message : message + " Steam code: " + cause + ".");
         }
 
         @Override

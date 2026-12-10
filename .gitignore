@@ -9,3 +9,5 @@
 /.env
 /local.properties
 steam_appid.txt
+/config/enderlink-eos.json
+/mods/enderlink/natives/

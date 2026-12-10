@@ -66,7 +66,7 @@ abstract class PeerLoginMixin {
             }
             try {
                 if (world == null) throw new IOException("The host's EnderLink identity store is unavailable.");
-                enderlink$verifyMapped(world.guestProfile(peer.steamId(), profile));
+                enderlink$verifyMapped(world.guestProfile(peer.peer(), profile));
             } catch (IOException | IllegalArgumentException error) {
                 disconnect(Text.literal(error.getMessage()));
             }

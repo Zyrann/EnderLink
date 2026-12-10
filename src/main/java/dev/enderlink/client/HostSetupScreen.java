@@ -35,7 +35,7 @@ final class HostSetupScreen extends PartyScreen {
     private static final int STATUS_RED = 0xffef8383;
 
     private enum Tab { MEMBERS, GENERAL, PACKS }
-    record Settings(String name, JoinProtection access, List<Path> packs) {}
+    record Settings(String name, JoinProtection access, List<Path> packs, TransportManager.Mode transport) {}
     record WorldDetails(String name, String version, LevelInfo info) {}
     private record Row(String title, String button, Runnable action, Path pack, boolean heading, boolean host, long peer) {
         Row(String title, String button, Runnable action, long peer) {
@@ -68,6 +68,9 @@ final class HostSetupScreen extends PartyScreen {
     private boolean online;
     private PartyUi.Toggle sharingSwitch;
     private int left, top, panelWidth, panelHeight, content, right;
+    private BiConsumer<HostSetupScreen, Set<Long>> sessionTools;
+    private TransportManager transports;
+    private TransportManager.Mode transport = TransportManager.Mode.AUTO;
 
     HostSetupScreen(Screen back, WorldDetails world, Path folder, SteamService steam, JoinProtection access,
                     List<Path> availablePacks, WorldPackPreferences packPreferences, Runnable stopHosting,
@@ -87,6 +90,12 @@ final class HostSetupScreen extends PartyScreen {
         packs.addAll(packPreferences.selected());
         sharePacks = packPreferences.enabled();
         if (access.membersOnly()) members.addAll(access.whitelist());
+    }
+
+    void sessionTools(BiConsumer<HostSetupScreen, Set<Long>> open) { sessionTools = open; }
+    void transports(TransportManager manager, TransportManager.Mode mode) {
+        transports = manager;
+        transport = mode;
     }
 
     @Override
@@ -110,6 +119,8 @@ final class HostSetupScreen extends PartyScreen {
                 () -> switchTab(Tab.GENERAL)));
         addDrawableChild(new PartyUi.TabButton("Packs", left + 9, top + 91, 72, tab == Tab.PACKS,
                 () -> switchTab(Tab.PACKS)));
+        if (sessionTools != null) addDrawableChild(PartyUi.socialButton("Session tools", left + 9, top + 116, 72, false,
+                () -> { if (!starting) sessionTools.accept(this, Set.copyOf(members)); }));
         start = addDrawableChild(PartyUi.socialButton(online ? "Stop hosting" : "Start hosting",
                 right - 94, footer, 94, !online, this::start));
         start.active = online || (!starting && !name.isBlank());
@@ -124,6 +135,15 @@ final class HostSetupScreen extends PartyScreen {
                 name = text;
                 start.active = !starting && !name.isBlank();
             });
+            if (transports != null) {
+                if (online && !transports.code().isEmpty()) {
+                    addDrawableChild(PartyUi.socialButton("Copy join code", content, top + 81, right - content, false,
+                            () -> client.keyboard.setClipboard(transports.code())));
+                } else if (!online) {
+                    addDrawableChild(PartyUi.socialButton("Transport: " + transport.label, content, top + 81,
+                            right - content, false, () -> { if (!starting) { transport = transport.next(); clearAndInit(); } }));
+                }
+            }
             if (advancedHosting != null) {
                 var advanced = addDrawableChild(PartyUi.socialButton("Advanced", content, footer, 75, false,
                         () -> { if (!starting) advancedHosting.accept(this); }));
@@ -258,16 +278,22 @@ final class HostSetupScreen extends PartyScreen {
             return;
         }
         if (starting || name.isBlank()) return;
-        if (!steam.status().ready()) {
+        if (transport == TransportManager.Mode.STEAM && !steam.status().ready()) {
             client.setScreen(new SteamSetupScreen(this, steam));
             return;
         }
         starting = true;
         start.active = false;
         status = "Preparing world…";
+        try {
+            transport.save(folder);
+        } catch (IOException error) {
+            failed("Couldn't save this world's transport choice. " + error.getMessage());
+            return;
+        }
         var settings = stopHosting != null && !access.membersOnly() && members.isEmpty() ? access
                 : access.withSettings(JoinProtection.Mode.MEMBERS_ONLY, members, access.allowOffline());
-        launch.accept(this, new Settings(name.strip(), settings, sharePacks ? List.copyOf(packs) : List.of()));
+        launch.accept(this, new Settings(name.strip(), settings, sharePacks ? List.copyOf(packs) : List.of(), transport));
     }
 
     void failed(String message) {
@@ -309,7 +335,7 @@ final class HostSetupScreen extends PartyScreen {
         context.fill(left + 1, top + 34, right + 9, top + 35, PartyUi.RULE);
         context.fill(content - 8, top + 35, content - 7, top + panelHeight - 1, PartyUi.RULE);
         label(context, name, left + 12, top + 14, panelWidth - 80, PartyUi.ACCENT);
-        int infoY = top + panelHeight - 67;
+        int infoY = Math.max(top + 141, top + panelHeight - 67);
         String worldStatus = online ? "Online" : starting ? "Starting…" : "Offline";
         int statusColor = online ? STATUS_GREEN : starting ? PartyUi.MUTED : STATUS_RED;
         label(context, "Status", left + 12, infoY, 68, PartyUi.MUTED);
