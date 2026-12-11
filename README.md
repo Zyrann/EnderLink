@@ -2,7 +2,7 @@
 
 Play your Minecraft singleplayer world with friends. Host and join from inside Minecraft without port forwarding or renting a server.
 
-**[Download EnderLink 0.4.28-dev](https://github.com/Zyrann/EnderLink/releases/download/v0.4.28-dev/enderlink-0.4.28-dev.jar)** · [Release notes](https://github.com/Zyrann/EnderLink/releases/tag/v0.4.28-dev)
+**[Download EnderLink 0.6.0-dev](https://github.com/Zyrann/EnderLink/releases/download/v0.6.0-dev/enderlink-0.6.0-dev.jar)** · [Release notes](https://github.com/Zyrann/EnderLink/releases/tag/v0.6.0-dev)
 
 ## Install
 
@@ -47,7 +47,7 @@ Open **Friends** to message a Steam friend, mute a conversation, start a group, 
 
 Players appear under their Steam display names in EnderLink worlds. The underlying player UUID keeps inventory, stats, and advancements attached to the same player. In **EnderLink World**, players can vote to grant access for one command or for 10, 15, or 20 seconds. Everyone except the recipient must approve within 30 seconds. Approved privileged commands are recorded in the world's integrity log.
 
-## Route selection in the 0.6.0-dev source build
+## Route selection in 0.6.0-dev
 
 In **Host → General**, choose **Auto**, **Steam Relay**, or **Epic P2P**. Auto keeps Steam invitations working and also offers the Epic route when both services are configured. EnderLink compares round-trip measurements from admitted connections and uses the faster measured route. It uses the available route if the other is unavailable, and prefers Steam on ties or when Epic has no measurement. The comparison has a short time limit so a slow route cannot hold up a working join. **F7** and **/enderlink netstat** show the active backend and route. A direct Epic connection can share network addresses with the peer.
 
