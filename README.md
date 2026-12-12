@@ -1,5 +1,9 @@
 # EnderLink
 
+<p align="center">
+  <img src="docs/assets/enderlink-logo.png" alt="EnderLink logo" width="192">
+</p>
+
 **Play your Minecraft world with friends, straight from inside the game. No port forwarding, no VPS, no tunnel service, no router settings.**
 
 ![Minecraft](https://img.shields.io/badge/Minecraft-1.21.1-62B47A)
